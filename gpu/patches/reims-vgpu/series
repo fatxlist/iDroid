@@ -34,3 +34,4 @@ copied-skip-merge_back-on-read-only-shader-buffers-a.patch
 Declaring-an-escaped-import-alone-takes-no-cache-mai.patch
 Android-run-command-buffer-decoders-at-render-priori.patch
 Collect-deferred-pipeline-answers-in-a-single-table-.patch
+bundle-unify-separate-depth-and-stencil-attachments-.patch
