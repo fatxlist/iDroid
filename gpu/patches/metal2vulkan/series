@@ -41,4 +41,9 @@ Runtime-expose-writable-vertex-fragment-buffer-slot-.patch
 Allow-unordered-in-place-shader-blends-on-RGB10A8_2P.patch
 A-nearest-pixel-sampler-s-run-time-offset-moves-its-.patch
 A-declared-heap-that-no-command-reaches-by-address-i.patch
+A-kernel-s-threads-zero-its-threadgroup-memory.patch
+A-site-calls-the-extended-range-decode-in-a-branch.patch
+A-pass-s-vertex-work-runs-beside-the-fragments-of-th.patch
+A-placed-texture-s-write-leaves-the-next-pass-s-vert.patch
+A-pass-moves-the-placed-textures-it-renders-into-in-.patch
 Refresh-the-runtime-fingerprint-API-and-shader-table.patch
