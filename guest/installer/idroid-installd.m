@@ -44,6 +44,7 @@
 #include <unistd.h>
 
 #include "adhoc_sign.h"
+#include "clipboard_restore.h"
 #import "install_transaction.h"
 #import "install_registration.h"
 #import "network_check.h"
@@ -400,17 +401,62 @@ static NSString *clipboardContainer(LSApplicationWorkspace *ws, NSString *ident)
   return folder.length && [[NSUUID alloc] initWithUUIDString:folder] ? folder : nil;
 }
 
+static struct ClipboardRestoreState gClipboardRestore;
+
+static void *springBoardServices(void) {
+  static void *framework;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    framework = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+  });
+  return framework;
+}
+
+static NSString *frontmostApplication(void) {
+  void *sbs = springBoardServices();
+  if (!sbs) return nil;
+  CFStringRef (*copyFront)(void) = dlsym(sbs, "SBSCopyFrontmostApplicationDisplayIdentifier");
+  if (!copyFront) return nil;
+  CFStringRef ident = copyFront();
+  return ident ? CFBridgingRelease(ident) : nil;
+}
+
+static void suspendFrontmostApplication(void) {
+  void *sbs = springBoardServices();
+  if (!sbs) return;
+  void (*suspendFront)(void) = dlsym(sbs, "SBSSuspendFrontmostApplication");
+  if (suspendFront) suspendFront();
+}
+
 // Tell Android which container was actually opened, not just which apps have
 // left pipes behind. The marker carries no clipboard data.
 static void openClipboard(LSApplicationWorkspace *ws) {
   if (![ws respondsToSelector:@selector(openApplicationWithBundleID:)]) return;
+  NSString *previous = frontmostApplication();
   for (NSString *ident in @[@"dev.idroid.install", @"dev.idroid.clip"]) {
     NSString *folder = clipboardContainer(ws, ident);
     if (!folder.length || ![ws openApplicationWithBundleID:ident]) continue;
+    clipboard_restore_begin(&gClipboardRestore, previous.UTF8String, ident.UTF8String);
     NSString *selection = [NSString stringWithFormat:@"%@\n%@", ident, folder];
     [selection writeToFile:[kInbox stringByAppendingPathComponent:@".clipboard-client"]
                 atomically:YES encoding:NSUTF8StringEncoding error:nil];
     return;
+  }
+}
+
+// Return iOS to whichever app or Home Screen was visible before a clipboard
+// transfer brought iDroid Assistant forward, unless the user already left it.
+static void restoreClipboard(LSApplicationWorkspace *ws) {
+  NSString *current = frontmostApplication();
+  char target[sizeof gClipboardRestore.previous];
+  enum ClipboardRestoreAction action = clipboard_restore_finish(
+      &gClipboardRestore, current.UTF8String, target, sizeof target);
+  if (action == kClipboardRestoreApp) {
+    if (![ws respondsToSelector:@selector(openApplicationWithBundleID:)] ||
+        ![ws openApplicationWithBundleID:@(target)])
+      suspendFrontmostApplication();
+  } else if (action == kClipboardRestoreHome) {
+    suspendFrontmostApplication();
   }
 }
 
@@ -763,11 +809,15 @@ int main(int argc, char **argv) {
       else {
         ssize_t n = read(fd, buf, sizeof buf);
         if (n < 0 && errno != EINTR) return 1;  // launchd starts it again
-        if (n > 0 && memchr(buf, 'U', n)) @autoreleasepool {
-          if (!removeHelper(@"dev.idroid.install", @"Install.app"))
-            alert(@"iDroid", @"Could not uninstall the assistant.");
-        } else if (n > 0 && memchr(buf, 'C', n)) @autoreleasepool {
-          openClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
+        for (ssize_t i = 0; i < n; ++i) @autoreleasepool {
+          if (buf[i] == 'U') {
+            if (!removeHelper(@"dev.idroid.install", @"Install.app"))
+              alert(@"iDroid", @"Could not uninstall the assistant.");
+          } else if (buf[i] == 'C') {
+            openClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
+          } else if (buf[i] == 'c') {
+            restoreClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
+          }
         }
       }
     }
