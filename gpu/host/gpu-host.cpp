@@ -1341,6 +1341,7 @@ class Host {
       c.has_context = false;
     }
     if (!blocks.empty()) {
+      for (const auto& [offset, bytes] : blocks) zero_block(offset, bytes);
       std::lock_guard<std::mutex> reclaim(blocks_lock_);
       for (const auto& [offset, bytes] : blocks) give_block(offset, bytes);
     }
@@ -1363,11 +1364,15 @@ class Host {
     return false;
   }
 
-  // The device has let go and the block is neither a client's nor free. Keep it that way
-  // until it reads as zero, without holding up other clients' queue completions on lock_.
-  void give_block(uint64_t offset, uint64_t bytes) {
+  // Reclaim detached pages before taking blocks_lock_ so madvise/memset never stalls
+  // other clients' allocations or surface creation.
+  void zero_block(uint64_t offset, uint64_t bytes) {
     uint8_t* at = const_cast<uint8_t*>(region_) + offset;
     if (madvise(at, bytes, MADV_REMOVE) != 0) memset(at, 0, bytes);
+  }
+
+  // Returns an already-zeroed block to free_ (blocks_lock_ held).
+  void give_block(uint64_t offset, uint64_t bytes) {
     auto next = free_.lower_bound(offset);
     if (next != free_.end() && next->first == offset + bytes) {
       bytes += next->second;
@@ -1631,6 +1636,7 @@ class Host {
               c.context, (unsigned long long)in[0], status_of(reply));
           return kIOReturnSuccess;
         }
+        zero_block(in[0], bytes);
         std::lock_guard<std::mutex> blocks(blocks_lock_);
         give_block(in[0], bytes);
         return kIOReturnSuccess;
@@ -2820,6 +2826,7 @@ class Host {
     if (r != kIOReturnSuccess || status != RGFX_STATUS_OK) {
       if (r == kIOReturnSuccess) {
         // Refused: the device holds nothing of it, and the process copies the surface.
+        zero_block(offset, kSurfaceTaken);
         std::unique_lock<std::mutex> blocks(blocks_lock_, std::defer_lock);
         std::lock(hold, blocks);
         if (++surfaces_refused_ <= 8)
@@ -2908,6 +2915,7 @@ class Host {
     const uint32_t status = status_of(reply);
     std::unique_lock<std::mutex> hold(surface_lock_, std::defer_lock);
     if (status == RGFX_STATUS_OK) {
+      zero_block(offset, kSurfaceTaken);
       std::unique_lock<std::mutex> blocks(blocks_lock_, std::defer_lock);
       std::lock(hold, blocks);
       give_block(offset, kSurfaceTaken);
