@@ -2871,18 +2871,16 @@ class Host {
     const int32_t r = post(std::move(bytes), RGFX_EVT_COMPLETE, &reply, nullptr, gone);
     const uint32_t status = r == kIOReturnSuccess ? status_of(reply) : RGFX_STATUS_REFUSED;
     if (r != kIOReturnSuccess || status != RGFX_STATUS_OK) {
-      if (r == kIOReturnSuccess) {
-        // Refused: the device holds nothing of it, and the process copies the surface.
-        reclaim_block(offset, kSurfaceTaken);
+      {
         hold.lock();
-        if (++surfaces_refused_ <= 8)
+        if (r == kIOReturnSuccess && ++surfaces_refused_ <= 8)
           say("surface %u: the device refused its pages (status %u): it is copied", surface, status);
-      } else {
-        hold.lock();
+        // (One not answered may be the device's yet: its block is not given out again.)
+        surfaces_.erase(surface);
+        surface_changed_.notify_all();
+        hold.unlock();
       }
-      // (One not answered may be the device's yet: its block is not given out again.)
-      surfaces_.erase(surface);
-      surface_changed_.notify_all();
+      if (r == kIOReturnSuccess) reclaim_block(offset, kSurfaceTaken);
       return r == kIOReturnSuccess ? kIOReturnUnsupported : r;
     }
     hold.lock();
@@ -2935,6 +2933,8 @@ class Host {
     b.releasing = true;
     const uint32_t surface = b.surface;
     const uint64_t offset = b.offset;
+    // Wait for any in-flight CPU lock sync before releasing and reclaiming the block.
+    while (b.syncing) surface_changed_.wait(hold);
     hold.unlock();
     surface_release(c, surface, offset);
   }
@@ -2958,19 +2958,23 @@ class Host {
       return false;
     });
     const uint32_t status = status_of(reply);
-    std::unique_lock<std::mutex> hold(surface_lock_, std::defer_lock);
     if (status == RGFX_STATUS_OK) {
+      {
+        std::lock_guard<std::mutex> hold(surface_lock_);
+        surfaces_.erase(surface);
+      }
+      surface_changed_.notify_all();
       reclaim_block(offset, kSurfaceTaken);
-      hold.lock();
-      surfaces_.erase(surface);
-    } else {
-      hold.lock();
+      return true;
+    }
+    {
+      std::lock_guard<std::mutex> hold(surface_lock_);
       surfaces_[surface].releasing = false;
       VERBOSE("surface %u: the release of its block at %#llx was answered %u; asked again at a context's close",
               surface, (unsigned long long)offset, status);
     }
     surface_changed_.notify_all();
-    return status == RGFX_STATUS_OK;
+    return false;
   }
 
   // After the close of `c`'s context, the releases the device refused, asked again: a process that
