@@ -1001,10 +1001,42 @@ class Host {
   // does, stamping its size and seqno, and waits for its answer of `reply_type` where that is
   // not 0: until it comes, or `gone` says the asker has (kIOReturnAborted; the message is
   // posted all the same).
+  // Computes wrap padding and waits until `pad + size` bytes are free on ring 0 (post_lock_ held).
+  uint64_t wait_ring0_room(uint64_t size) {
+    const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
+    const uint64_t left = data - produced_ % data;
+    const uint64_t pad = left < size ? left : 0;
+    for (int spins = 0; data - (produced_ - load64(ring0_submit() + kConsumer)) < pad + size;
+         spins++) {
+      if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
+      std::this_thread::sleep_for(std::chrono::microseconds(spins < 100 ? 50 : 1000));
+    }
+    return pad;
+  }
+
+  // Copies an optional wrap pad and `message` into ring 0 without publishing producer (post_lock_ held).
+  void write_ring0_record(const uint8_t* bytes, uint64_t size, uint64_t pad) {
+    const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
+    if (pad) {
+      uint32_t words[2] = {RGFX_MSG_PAD, static_cast<uint32_t>(pad)};
+      memcpy(const_cast<uint8_t*>(ring0_submit() + RGFX_RING_HEADER_SIZE + produced_ % data), words,
+             sizeof words);
+      produced_ += pad;
+    }
+    memcpy(const_cast<uint8_t*>(ring0_submit() + RGFX_RING_HEADER_SIZE + produced_ % data), bytes, size);
+    produced_ += size;
+  }
+
+  // Publishes `produced_` on ring 0 and wakes the consumer if idle (post_lock_ held).
+  void publish_ring0() {
+    store64(ring0_submit() + kProducer, produced_);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
+  }
+
   template <typename Gone>
   int32_t post(std::vector<uint8_t> message, uint32_t reply_type, std::vector<uint8_t>* reply,
                uint64_t* out_seqno, Gone gone, bool is_seed = false, uint32_t seed_order = 0) {
-    const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     uint64_t seqno;
     {
       std::lock_guard<std::mutex> posting(post_lock_);
@@ -1013,30 +1045,13 @@ class Host {
       h.size = static_cast<uint32_t>(message.size());
       h.seqno = seqno = ++seqno_;
       memcpy(message.data(), &h, sizeof h);
-      const uint64_t left = data - produced_ % data;
-      const uint64_t pad = left < message.size() ? left : 0;
-      // Room for it: the host takes the ring as it is rung.
-      for (int spins = 0; data - (produced_ - load64(ring0_submit() + kConsumer)) < pad + message.size();
-           spins++) {
-        if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
-        std::this_thread::sleep_for(std::chrono::microseconds(spins < 100 ? 50 : 1000));
-      }
-      if (pad) {
-        uint32_t words[2] = {RGFX_MSG_PAD, static_cast<uint32_t>(pad)};
-        memcpy(const_cast<uint8_t*>(ring0_submit() + RGFX_RING_HEADER_SIZE + produced_ % data), words,
-               sizeof words);
-        produced_ += pad;
-      }
-      memcpy(const_cast<uint8_t*>(ring0_submit() + RGFX_RING_HEADER_SIZE + produced_ % data),
-             message.data(), message.size());
-      produced_ += message.size();
+      const uint64_t pad = wait_ring0_room(message.size());
+      write_ring0_record(message.data(), message.size(), pad);
       if (reply_type != 0) {
         std::lock_guard<std::mutex> hold(lock_);
         waiters_.try_emplace(seqno, reply_type, h.type, is_seed, seed_order);
       }
-      store64(ring0_submit() + kProducer, produced_);
-      __atomic_thread_fence(__ATOMIC_SEQ_CST);
-      if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
+      publish_ring0();
     }
     if (out_seqno) *out_seqno = seqno;
     if (reply_type == 0) return kIOReturnSuccess;
@@ -1069,15 +1084,8 @@ class Host {
   // without touching the ring or seqno when the context or table has no free slot.
   int32_t post_deferred(uint32_t context, std::vector<uint8_t> message, uint64_t* out_seqno,
                         const uint8_t* key) {
-    const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     std::lock_guard<std::mutex> posting(post_lock_);
-    const uint64_t left = data - produced_ % data;
-    const uint64_t pad = left < message.size() ? left : 0;
-    for (int spins = 0; data - (produced_ - load64(ring0_submit() + kConsumer)) < pad + message.size();
-         spins++) {
-      if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
-      std::this_thread::sleep_for(std::chrono::microseconds(spins < 100 ? 50 : 1000));
-    }
+    const uint64_t pad = wait_ring0_room(message.size());
     int slot = -1;
     {
       std::lock_guard<std::mutex> hold(lock_);
@@ -1091,18 +1099,8 @@ class Host {
     h.seqno = seqno;
     memcpy(message.data(), &h, sizeof h);
     __atomic_store_n(deferred_answers_.seqnoOf(slot), seqno, __ATOMIC_RELEASE);
-    if (pad) {
-      uint32_t words[2] = {RGFX_MSG_PAD, static_cast<uint32_t>(pad)};
-      memcpy(const_cast<uint8_t*>(ring0_submit() + RGFX_RING_HEADER_SIZE + produced_ % data), words,
-             sizeof words);
-      produced_ += pad;
-    }
-    memcpy(const_cast<uint8_t*>(ring0_submit() + RGFX_RING_HEADER_SIZE + produced_ % data),
-           message.data(), message.size());
-    produced_ += message.size();
-    store64(ring0_submit() + kProducer, produced_);
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
+    write_ring0_record(message.data(), message.size(), pad);
+    publish_ring0();
     if (out_seqno) *out_seqno = seqno;
     return kIOReturnSuccess;
   }
@@ -1352,9 +1350,19 @@ class Host {
       c.has_context = false;
     }
     if (!blocks.empty()) {
-      for (const auto& [offset, bytes] : blocks) zero_block(offset, bytes);
-      std::lock_guard<std::mutex> reclaim(blocks_lock_);
-      for (const auto& [offset, bytes] : blocks) give_block(offset, bytes);
+      {
+        std::lock_guard<std::mutex> reclaim(blocks_lock_);
+        reclaiming_ += static_cast<uint32_t>(blocks.size());
+      }
+      for (const auto& [offset, bytes] : blocks) {
+        zero_block(offset, bytes);
+        {
+          std::lock_guard<std::mutex> reclaim(blocks_lock_);
+          give_block(offset, bytes);
+          --reclaiming_;
+        }
+        blocks_changed_.notify_all();
+      }
     }
     VERBOSE("context %u closed (%zu queues, %zu blocks)", c.context, queues.size(), blocks.size());
   }
@@ -1380,6 +1388,21 @@ class Host {
   void zero_block(uint64_t offset, uint64_t bytes) {
     uint8_t* at = const_cast<uint8_t*>(region_) + offset;
     if (madvise(at, bytes, MADV_REMOVE) != 0) memset(at, 0, bytes);
+  }
+
+  // Zeroes detached pages off blocks_lock_, then returns the range to free_ and wakes waiters.
+  void reclaim_block(uint64_t offset, uint64_t bytes) {
+    {
+      std::lock_guard<std::mutex> hold(blocks_lock_);
+      ++reclaiming_;
+    }
+    zero_block(offset, bytes);
+    {
+      std::lock_guard<std::mutex> hold(blocks_lock_);
+      give_block(offset, bytes);
+      --reclaiming_;
+    }
+    blocks_changed_.notify_all();
   }
 
   // Returns an already-zeroed block to free_ (blocks_lock_ held).
@@ -1586,14 +1609,26 @@ class Host {
         const uint64_t bytes = (size + kPage - 1) & ~(kPage - 1);
         uint64_t offset = 0;
         {
-          std::lock_guard<std::mutex> blocks(blocks_lock_);
-          std::lock_guard<std::mutex> hold(lock_);
-          if (!c.has_context) return kIOReturnBadArgument;
-          if (!take_block(bytes, align, &offset)) {
-            say("context %u: no room for a block of %llu bytes", c.context, (unsigned long long)bytes);
-            return kIOReturnNoMemory;
+          std::unique_lock<std::mutex> blocks(blocks_lock_);
+          for (;;) {
+            {
+              std::lock_guard<std::mutex> hold(lock_);
+              if (!c.has_context) return kIOReturnBadArgument;
+              if (take_block(bytes, align, &offset)) {
+                c.blocks[offset] = bytes;
+                break;
+              }
+            }
+            if (reclaiming_ == 0) {
+              say("context %u: no room for a block of %llu bytes", c.context, (unsigned long long)bytes);
+              return kIOReturnNoMemory;
+            }
+            blocks_changed_.wait_for(blocks, std::chrono::milliseconds(200));
+            blocks.unlock();
+            const bool is_gone = gone();
+            blocks.lock();
+            if (is_gone) return kIOReturnAborted;
           }
-          c.blocks[offset] = bytes;
         }
         // Its grant is on the control ring before the process learns of the block.
         RgfxBlockGrant grant = {};
@@ -1647,9 +1682,7 @@ class Host {
               c.context, (unsigned long long)in[0], status_of(reply));
           return kIOReturnSuccess;
         }
-        zero_block(in[0], bytes);
-        std::lock_guard<std::mutex> blocks(blocks_lock_);
-        give_block(in[0], bytes);
+        reclaim_block(in[0], bytes);
         return kIOReturnSuccess;
       }
       case kRgfxAccelMethodQueueCreate: {
@@ -2772,8 +2805,14 @@ class Host {
           std::lock(hold, blocks);
           if (surfaces_.count(surface)) continue;
         }
-        if (!take_block(kSurfaceTaken, kPage, &offset)) return kIOReturnNoResources;
-        break;
+        if (take_block(kSurfaceTaken, kPage, &offset)) break;
+        if (reclaiming_ == 0) return kIOReturnNoResources;
+        hold.unlock();
+        blocks_changed_.wait_for(blocks, std::chrono::milliseconds(200));
+        blocks.unlock();
+        if (gone()) return kIOReturnAborted;
+        hold.lock();
+        continue;
       }
       SurfaceBlock& b = it->second;
       if (b.making || b.releasing) {
@@ -2834,12 +2873,10 @@ class Host {
     if (r != kIOReturnSuccess || status != RGFX_STATUS_OK) {
       if (r == kIOReturnSuccess) {
         // Refused: the device holds nothing of it, and the process copies the surface.
-        zero_block(offset, kSurfaceTaken);
-        std::unique_lock<std::mutex> blocks(blocks_lock_, std::defer_lock);
-        std::lock(hold, blocks);
+        reclaim_block(offset, kSurfaceTaken);
+        hold.lock();
         if (++surfaces_refused_ <= 8)
           say("surface %u: the device refused its pages (status %u): it is copied", surface, status);
-        give_block(offset, kSurfaceTaken);
       } else {
         hold.lock();
       }
@@ -2923,10 +2960,8 @@ class Host {
     const uint32_t status = status_of(reply);
     std::unique_lock<std::mutex> hold(surface_lock_, std::defer_lock);
     if (status == RGFX_STATUS_OK) {
-      zero_block(offset, kSurfaceTaken);
-      std::unique_lock<std::mutex> blocks(blocks_lock_, std::defer_lock);
-      std::lock(hold, blocks);
-      give_block(offset, kSurfaceTaken);
+      reclaim_block(offset, kSurfaceTaken);
+      hold.lock();
       surfaces_.erase(surface);
     } else {
       hold.lock();
@@ -3110,10 +3145,13 @@ class Host {
     uint64_t offset = 0;
     uint32_t context;
     {
-      std::lock_guard<std::mutex> blocks(blocks_lock_);
-      if (!take_block(kDisplayBlock, kPage, &offset)) {
-        say("the display: no room for its queue's rings");
-        return false;
+      std::unique_lock<std::mutex> blocks(blocks_lock_);
+      while (!take_block(kDisplayBlock, kPage, &offset)) {
+        if (reclaiming_ == 0) {
+          say("the display: no room for its queue's rings");
+          return false;
+        }
+        blocks_changed_.wait(blocks);
       }
     }
     {
@@ -3414,6 +3452,8 @@ class Host {
   // Reclaiming pages can take milliseconds. Keep it off the completion thread's lock_.
   // Take blocks_lock_ before lock_, and never wait for it while holding surface_lock_.
   std::mutex blocks_lock_;
+  std::condition_variable blocks_changed_;
+  uint32_t reclaiming_ = 0;  // detached blocks currently being zeroed off blocks_lock_
   std::map<uint64_t, uint64_t> free_;  // region offset -> bytes, no two adjacent
 
   void on_peer_gone(uint64_t watch_id) {
