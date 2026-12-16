@@ -54,6 +54,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -361,6 +362,16 @@ struct Client {
 
 class Host {
  public:
+  ~Host() {
+    if (dma_heap_fd_ >= 0) close(dma_heap_fd_);
+    std::lock_guard<std::mutex> hold(lock_);
+    for (auto& [off, dfd] : dmabuf_blocks_) {
+      (void)off;
+      if (dfd >= 0) close(dfd);
+    }
+    dmabuf_blocks_.clear();
+  }
+
   bool start(DisplayOut* display, uint64_t surface_ram_bytes) {
     display_out_ = display;
     RvgMemoryRange ram_range = {};
@@ -454,6 +465,8 @@ class Host {
       say("the region's file is not among this process's");
       return false;
     }
+    dma_heap_fd_ = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
+    say("dma-heap zero-copy: %s", dma_heap_fd_ >= 0 ? "/dev/dma_heap/system" : "unavailable");
     const uint64_t end = (size_ - RGFX_CURSOR_SPAN) & ~(kPage - 1);
     free_[RGFX_CONTEXT_ALLOCATIONS_OFFSET] = end - RGFX_CONTEXT_ALLOCATIONS_OFFSET;
     perf_.init();
@@ -703,7 +716,8 @@ class Host {
             break;
           }
           rp.scalars_out = rq.scalars_out;
-          rp.result = call(*client, fd, peer.get(), rq, packet.data() + sizeof rq, rp, struct_out);
+          rp.result = call(*client, fd, peer.get(), rq, packet.data() + sizeof rq, rp, struct_out,
+                           via_shm, via_shm ? nullptr : &pass_fd);
           if (rp.result != kIOReturnSuccess)
             VERBOSE("client %llu: op %u selector %#x -> %#x", (unsigned long long)client->id, rq.op,
                     rq.selector, rp.result);
@@ -1623,6 +1637,21 @@ class Host {
       std::lock_guard<std::mutex> hold(blocks_lock_);
       ++reclaiming_;
     }
+    int dmabuf_fd = -1;
+    {
+      std::lock_guard<std::mutex> hold(lock_);
+      auto it = dmabuf_blocks_.find(offset);
+      if (it != dmabuf_blocks_.end()) {
+        dmabuf_fd = it->second;
+        dmabuf_blocks_.erase(it);
+      }
+    }
+    if (dmabuf_fd >= 0) {
+      rvg_unregister_dmabuf(const_cast<uint8_t*>(region_) + offset, bytes);
+      mmap(const_cast<uint8_t*>(region_) + offset, bytes, PROT_READ | PROT_WRITE,
+           MAP_SHARED | MAP_FIXED, region_fd_, static_cast<off_t>(offset));
+      close(dmabuf_fd);
+    }
     zero_block(offset, bytes);
     {
       std::lock_guard<std::mutex> hold(blocks_lock_);
@@ -1678,14 +1707,15 @@ class Host {
   }
 
   int32_t call(Client& c, int fd, const PeerWatcher::Watch* peer, const gpulink::Request& rq,
-               const uint8_t* struct_in, gpulink::Reply& rp, std::vector<uint8_t>& struct_out) {
+               const uint8_t* struct_in, gpulink::Reply& rp, std::vector<uint8_t>& struct_out,
+               bool via_shm = false, int* pass_fd_out = nullptr) {
     {
       std::lock_guard<std::mutex> hold(lock_);
       if (c.closed) return kIOReturnNotOpen;
       c.calls++;
     }
     const auto began = g_verbose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    int32_t r = dispatch(c, fd, peer, rq, struct_in, rp, struct_out);
+    int32_t r = dispatch(c, fd, peer, rq, struct_in, rp, struct_out, via_shm, pass_fd_out);
     const uint64_t took =
         g_verbose
             ? std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()
@@ -1736,7 +1766,8 @@ class Host {
   }
 
   int32_t dispatch(Client& c, int fd, const PeerWatcher::Watch* peer, const gpulink::Request& rq,
-                   const uint8_t* struct_in, gpulink::Reply& rp, std::vector<uint8_t>& struct_out) {
+                   const uint8_t* struct_in, gpulink::Reply& rp, std::vector<uint8_t>& struct_out,
+                   bool via_shm = false, int* pass_fd_out = nullptr) {
     const uint64_t* in = rq.in;
     uint64_t* out = rp.out;
     const uint32_t n_in = rq.scalars_in, n_out = rq.scalars_out;
@@ -1867,6 +1898,30 @@ class Host {
         out[0] = offset;
         rp.map_offset = offset;
         rp.map_size = bytes;
+        if (!via_shm && pass_fd_out && dma_heap_fd_ >= 0 && bytes >= 65536 && bytes <= (64ull << 20)) {
+          struct DmaHeapAlloc {
+            uint64_t len;
+            uint32_t fd;
+            uint32_t fd_flags;
+            uint64_t heap_flags;
+          };
+          constexpr unsigned long kDmaHeapIoctlAlloc = _IOWR('H', 0x0, DmaHeapAlloc);
+          DmaHeapAlloc a{bytes, 0, O_RDWR | O_CLOEXEC, 0};
+          if (ioctl(dma_heap_fd_, kDmaHeapIoctlAlloc, &a) == 0) {
+            void* mapped = mmap(const_cast<uint8_t*>(region_) + offset, bytes, PROT_READ | PROT_WRITE,
+                                MAP_SHARED | MAP_FIXED, static_cast<int>(a.fd), 0);
+            if (mapped != MAP_FAILED) {
+              rvg_register_dmabuf(mapped, bytes, static_cast<int>(a.fd));
+              {
+                std::lock_guard<std::mutex> hold(lock_);
+                dmabuf_blocks_[offset] = static_cast<int>(a.fd);
+              }
+              *pass_fd_out = static_cast<int>(a.fd);
+            } else {
+              close(static_cast<int>(a.fd));
+            }
+          }
+        }
         return kIOReturnSuccess;
       }
       case kRgfxAccelMethodFree: {
@@ -3756,6 +3811,8 @@ class Host {
   std::mutex lock_;  // all below, and every Client
   std::unordered_map<uint64_t, Client*> conn_clients_;  // peer watch id -> attached client
   std::unordered_map<uint64_t, std::shared_ptr<ShmMapping>> conn_shm_;
+  int dma_heap_fd_ = -1;
+  std::unordered_map<uint64_t, int> dmabuf_blocks_;
   std::condition_variable queues_changed_;   // Queue completion / teardown (surface_lock)
   std::condition_variable events_changed_;   // events_ (display_wait)
   std::condition_variable deferred_changed_;

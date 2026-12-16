@@ -325,9 +325,10 @@ int main() {
               break;
             }
             case gpulink::kOpen:
+            case gpulink::kAttach:
               rp.client = 2;
               rp.key = 3;
-              pass_fd = region_fd;
+              if (rq.op == gpulink::kOpen) pass_fd = region_fd;
               break;
             case gpulink::kShmChannel: {
               int sfd = memfd_create("gpulocktest-shm", MFD_CLOEXEC);
@@ -350,7 +351,27 @@ int main() {
             case gpulink::kMethod:
               if (ch) shm_calls.fetch_add(1, std::memory_order_relaxed);
               else socket_method_calls.fetch_add(1, std::memory_order_relaxed);
-              if (rq.selector == 0x999) {
+              if (rq.selector == 0x100) {
+                rp.scalars_out = 5;
+                rp.out[0] = 1;
+                rp.out[1] = 1ULL << 40;
+                rp.out[2] = 1ULL << 46;
+              } else if (rq.selector == 0x101) {
+                int bfd = memfd_create("gpulocktest-blk", MFD_CLOEXEC);
+                if (bfd >= 0 && ftruncate(bfd, 65536) == 0) {
+                  const char tag[] = "DMABUF01";
+                  if (pwrite(bfd, tag, sizeof tag, 0) == static_cast<ssize_t>(sizeof tag)) {
+                    rp.scalars_out = 1;
+                    rp.out[0] = 0x10000;
+                    rp.map_offset = 0x10000;
+                    rp.map_size = 65536;
+                    pass_fd = bfd;
+                    close_pass_fd = true;
+                  } else {
+                    close(bfd);
+                  }
+                }
+              } else if (rq.selector == 0x999) {
                 rp.scalars_out = 1;
                 rp.out[0] = rq.in[0] ^ 0x55u;
                 payload = in_bytes;
@@ -427,6 +448,19 @@ int main() {
           "shm method round-trip with scalars and struct payload");
     check(shm_host.shm_calls.load() == 1 && shm_host.socket_method_calls.load() == 0,
           "method ran over shared-memory channel rather than socket");
+
+    std::vector<uint64_t> octx(5, 0);
+    std::vector<uint8_t> ostruct;
+    check(gpu::method(gpu::kBundleClient, 0x100, {}, "", 0, octx, ostruct) == 0 && octx[3] != 0,
+          "OpenContext allocates GPU window");
+    std::vector<uint64_t> aout(1, 0);
+    std::vector<uint8_t> astruct;
+    check(gpu::method(gpu::kBundleClient, 0x101, {65536, 4096}, "", 0, aout, astruct) == 0,
+          "Alloc receives per-block fd");
+    char got_tag[9] = {};
+    memcpy(got_tag, reinterpret_cast<const void*>(octx[3] + 0x10000), 8);
+    check(strcmp(got_tag, "DMABUF01") == 0, "Alloc maps passed block fd at window + offset");
+    check(shm_host.socket_method_calls.load() == 1, "Alloc ran over non-shm fd-passing connection");
 
     int32_t wait_result = 0;
     int64_t wait_done = 0;
