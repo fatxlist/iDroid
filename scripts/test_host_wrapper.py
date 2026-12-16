@@ -52,6 +52,7 @@ EXPECTED_HOST_ORDER = [
     "panelreadtest",
     "regiontest",
     "acmtest",
+    "akstest",
     "commpagetest",
     "aiotest",
     "shareabletest",
