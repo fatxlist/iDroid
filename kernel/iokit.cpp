@@ -2240,70 +2240,6 @@ void swap_end(Swap swap) {
 
 }  // namespace
 
-uint64_t g_cursor_hash = 0;
-uint32_t g_cursor_hash_w = 0;
-uint32_t g_cursor_hash_h = 0;
-
-void update_cursor_layer(const std::string& inband, uint32_t sid) {
-  const uint32_t panel_w = static_cast<uint32_t>(kPanelWidth);
-  const uint32_t panel_h = static_cast<uint32_t>(kPanelHeight);
-  int32_t dst[4] = {};
-  const size_t delta = (inband.size() >= 0x830) ? 0x40 : 0;
-  if (inband.size() >= 0x11c + delta + sizeof dst)
-    memcpy(dst, inband.data() + 0x11c + delta, sizeof dst);
-  if (!sid || dst[2] <= 0 || dst[3] <= 0) {
-    hostlink::cursor_pos(0, 0, 0, 0, panel_w, panel_h, false);
-    return;
-  }
-  iosurface::Props lay{};
-  void* base = nullptr;
-  if (!iosurface::hold(sid, &lay, &base)) return;
-  const uint32_t w = static_cast<uint32_t>(lay.width);
-  const uint32_t h = static_cast<uint32_t>(lay.height);
-  const size_t min_bytes =
-      lay.offset + (h ? (static_cast<size_t>(h - 1) * lay.bytes_per_row + static_cast<size_t>(w) * 4) : 0);
-  if (base && w > 0 && h > 0 && w <= 1024 && h <= 1024 &&
-      lay.bytes_per_row >= static_cast<uint64_t>(w) * 4 && lay.alloc_size >= min_bytes) {
-    iosurface::cpu_reads(sid);
-    const uint8_t* pixels = static_cast<const uint8_t*>(base) + lay.offset;
-    uint64_t hash = 14695981039346656037ULL;
-    for (uint32_t y = 0; y < h; ++y) {
-      const uint8_t* row = pixels + static_cast<size_t>(y) * lay.bytes_per_row;
-      for (uint32_t x = 0; x < w; ++x) {
-        uint32_t px;
-        memcpy(&px, row + static_cast<size_t>(x) * 4, sizeof px);
-        hash ^= px;
-        hash *= 1099511628211ULL;
-      }
-    }
-    if (hash != g_cursor_hash || w != g_cursor_hash_w || h != g_cursor_hash_h) {
-      std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4);
-      const bool bgra = lay.pixel_format != 0x52474241u;
-      for (uint32_t y = 0; y < h; ++y) {
-        const uint8_t* src = pixels + static_cast<size_t>(y) * lay.bytes_per_row;
-        uint8_t* out = rgba.data() + static_cast<size_t>(y) * w * 4;
-        for (uint32_t x = 0; x < w; ++x) {
-          if (bgra) {
-            out[x * 4 + 0] = src[x * 4 + 2];
-            out[x * 4 + 1] = src[x * 4 + 1];
-            out[x * 4 + 2] = src[x * 4 + 0];
-            out[x * 4 + 3] = src[x * 4 + 3];
-          } else {
-            memcpy(out + x * 4, src + x * 4, 4);
-          }
-        }
-      }
-      hostlink::cursor_image(w, h, rgba.data());
-      g_cursor_hash = hash;
-      g_cursor_hash_w = w;
-      g_cursor_hash_h = h;
-    }
-    hostlink::cursor_pos(dst[0], dst[1], static_cast<uint32_t>(dst[2]), static_cast<uint32_t>(dst[3]),
-                         panel_w, panel_h, true);
-  }
-  iosurface::unhold(sid);
-}
-
 void reset_after_fork() {
   g_iters.reset_after_fork();
   g_conns.reset_after_fork();
@@ -4196,10 +4132,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           }
           // Each layer's rectangles: the part of its surface shown at 0xac and where on the
           // panel at 0x10c, 16 bytes a layer (x, y, width, height).
-          if (!cursor_only && inband.size() >= 0x14c + delta)
+          if (inband.size() >= 0x14c + delta)
             for (int l = 0; l < 4; ++l) {
               if (!ids[l + 1]) continue;
-              if (mac && l == 1) continue;
               SwapLayer layer{ids[l + 1], {}, {}, nullptr, false, false};
               memcpy(layer.src, inband.data() + 0xac + delta + 0x10 * l, 16);
               memcpy(layer.dst, inband.data() + 0x10c + delta + 0x10 * l, 16);
@@ -4225,10 +4160,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               if (uint64_t name = swap_event_name(ports[1])) swap.signals.push_back({name, values[1]});
             }
           }
-          if (active_mask & kCursorLayer) update_cursor_layer(inband, ids[2]);
-          if (!mac || swap.surface || Composer::composes(swap) || !swap.waits.empty() || !swap.signals.empty()) {
-            swap_end(std::move(swap));
-          }
+          swap_end(std::move(swap));
         }
       } else if (conforms(g_nodes[cn.node], "AppleSMC")) {
         // AppleSMCClient: 0 open, 1 close, 2 a command in libSMC's parameter block (0xa8
