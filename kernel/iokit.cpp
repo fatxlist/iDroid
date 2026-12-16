@@ -1803,6 +1803,7 @@ struct SwapLayer {
   // takes one: the compositor may let go of a video's frame once it has given it.
   std::shared_ptr<void> held;
   bool ycbcr = false;  // the surface is YCbCr the scaler reads: a video's frames
+  bool valid_picture = false;
 };
 struct Swap {
   uint32_t id = 0;
@@ -1817,6 +1818,19 @@ struct Swap {
 // How long a swap waits for its picture before it is shown as it is.
 constexpr uint32_t kSwapWaitMs = 1000;
 
+bool valid_picture_layout(const iosurface::Props& lay) {
+  const uint32_t w = static_cast<uint32_t>(lay.width), h = static_cast<uint32_t>(lay.height);
+  const bool rgba16f = lay.pixel_format == 0x52476841 && lay.bytes_per_element == 8;  // RGhA
+  const uint64_t bpp = rgba16f ? 8 : 4;
+  const uint64_t row_bytes = uint64_t{w} * bpp;
+  uint64_t tail_rows = 0;
+  return w && h && w <= 8192 && h <= 8192 && (rgba16f || lay.bytes_per_element == 4) &&
+         lay.plane_count == 0 && lay.offset == 0 && lay.element_width == 1 && lay.element_height == 1 &&
+         lay.bytes_per_row >= row_bytes &&
+         !__builtin_mul_overflow(uint64_t{h - 1}, lay.bytes_per_row, &tail_rows) &&
+         tail_rows <= lay.alloc_size && row_bytes <= lay.alloc_size - tail_rows;
+}
+
 // Hold a new front buffer before sending it to the host, but publish its pixels to
 // the panel link only after the GPU wait. Never hold g_front.lock across the wait.
 bool prepare_picture(uint32_t swap_id, uint32_t surface_id, hostlink::Picture* picture) {
@@ -1828,16 +1842,7 @@ bool prepare_picture(uint32_t swap_id, uint32_t surface_id, hostlink::Picture* p
   }
   uint32_t w = static_cast<uint32_t>(lay.width), h = static_cast<uint32_t>(lay.height);
   const bool rgba16f = lay.pixel_format == 0x52476841 && lay.bytes_per_element == 8;  // RGhA
-  const uint64_t bpp = rgba16f ? 8 : 4;
-  const uint64_t row_bytes = uint64_t{w} * bpp;
-  uint64_t tail_rows = 0;
-  const bool valid_layout =
-      w && h && w <= 8192 && h <= 8192 && (rgba16f || lay.bytes_per_element == 4) &&
-      lay.plane_count == 0 && lay.offset == 0 && lay.element_width == 1 && lay.element_height == 1 &&
-      lay.bytes_per_row >= row_bytes &&
-      !__builtin_mul_overflow(uint64_t{h - 1}, lay.bytes_per_row, &tail_rows) &&
-      tail_rows <= lay.alloc_size && row_bytes <= lay.alloc_size - tail_rows;
-  if (!valid_layout) {
+  if (!valid_picture_layout(lay)) {
     ILOG(kMissing,
          "framebuffer: swap %u surface %u invalid layout (%ux%u, bpe=%u, stride=%llu, planes=%u, elem=%ux%u, alloc=%llu)",
          swap_id, surface_id, w, h, lay.bytes_per_element,
@@ -2088,8 +2093,11 @@ void* show_swaps(void*) {
       g_swaps.pop_front();
     }
     if (swap.blank) {
-      // The GPU's host shows the surface no longer, so the compositor may let go of it.
+      // The GPU's host shows the surface no longer, so the compositor may let go of it
+      // and any pending release signals from the previous swap can fire immediately.
       if (g_front_on_host.exchange(false)) gpu::present_surface(0);
+      for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+      shown.clear();
       continue;
     }
     const bool trace_frames = log_on(Log::kFrames);
@@ -2150,14 +2158,39 @@ void* show_swaps(void*) {
   return nullptr;
 }
 
-// The panel is turned off: after the swaps given so far, it shows no surface.
+bool is_eventless_swap(const Swap& swap) {
+  return !swap.blank && swap.waits.empty() && swap.signals.empty();
+}
+
+void release_swaps(std::vector<Swap>& swaps) {
+  for (Swap& s : swaps) {
+    if (s.held) iosurface::unhold(s.surface);
+  }
+  // Clearing also drops each SwapLayer::held custom deleter (iosurface::unhold).
+  swaps.clear();
+}
+
+// The panel is turned off: queued eventless swaps are dropped (nothing would see them),
+// evented ones still run, then it shows no surface.
 void swaps_blank() {
-  std::lock_guard<std::mutex> hold(g_swaps_lock);
-  if (g_swaps_pid != getpid()) return;  // no swap of this process went to the GPU's host
-  Swap blank;
-  blank.blank = true;
-  g_swaps.push_back(std::move(blank));
-  g_swaps_changed.notify_one();
+  std::vector<Swap> dropped;
+  bool pushed = false;
+  {
+    std::lock_guard<std::mutex> hold(g_swaps_lock);
+    if (g_swaps_pid != getpid()) return;  // no swap of this process went to the GPU's host
+    while (!g_swaps.empty() && is_eventless_swap(g_swaps.back())) {
+      dropped.push_back(std::move(g_swaps.back()));
+      g_swaps.pop_back();
+    }
+    if (g_swaps.empty() || !g_swaps.back().blank) {
+      Swap blank;
+      blank.blank = true;
+      g_swaps.push_back(std::move(blank));
+      pushed = true;
+    }
+  }
+  if (pushed) g_swaps_changed.notify_one();
+  release_swaps(dropped);
 }
 
 // The event a port of the caller's names in a swap's state: 0 where it is none of the GPU's.
@@ -2192,18 +2225,39 @@ void swap_end(Swap swap) {
     pthread_detach(thread);
     g_swaps_pid = getpid();
   }
-  // A layer's reference moves with the swap and outlives presentation. Only pin the
-  // surface again for a short state without layers or if its layer hold failed.
-  if (swap.surface && swap.waits.empty() && swap.signals.empty() &&
-      std::none_of(swap.layers.begin(), swap.layers.end(),
-                   [&](const SwapLayer& l) { return l.surface == swap.surface && l.held; })) {
-    iosurface::Props lay;
-    void* base = nullptr;
-    swap.held = iosurface::hold(swap.surface, &lay, &base);
+  bool presentable_surface = false;
+  if (swap.surface && is_eventless_swap(swap)) {
+    const auto held_layer = std::find_if(swap.layers.begin(), swap.layers.end(), [&](const SwapLayer& l) {
+      return l.surface == swap.surface && l.held;
+    });
+    if (held_layer != swap.layers.end()) {
+      presentable_surface = held_layer->valid_picture;
+    } else {
+      iosurface::Props lay;
+      void* base = nullptr;
+      swap.held = iosurface::hold(swap.surface, &lay, &base);
+      presentable_surface = swap.held && valid_picture_layout(lay);
+    }
   }
   swap.queued_ns = frames_now_ns();
+  // Eventless swaps return immediately from SwapEnd; drop superseded older ones
+  // so hidden-display pacing cannot build a backlog or replay stale frames on resume.
+  // Only coalesce when the incoming swap is also eventless so an evented swap's
+  // waits cannot overtake an earlier swap that was about to release previous signals,
+  // and only displace a queued frame with a valid presentable replacement.
+  std::vector<Swap> dropped;
+  if (is_eventless_swap(swap)) {
+    const bool replaces_frame = presentable_surface || Composer::composes(swap);
+    while (!g_swaps.empty() && is_eventless_swap(g_swaps.back()) &&
+           (replaces_frame || (!g_swaps.back().surface && !Composer::composes(g_swaps.back())))) {
+      dropped.push_back(std::move(g_swaps.back()));
+      g_swaps.pop_back();
+    }
+  }
   g_swaps.push_back(std::move(swap));
+  hold.unlock();
   g_swaps_changed.notify_all();
+  release_swaps(dropped);
 }
 
 }  // namespace
@@ -4191,7 +4245,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             for (int l = 0; l < 4; ++l) {
               if (!ids[l + 1]) continue;
               if (mac && l == 1) continue;
-              SwapLayer layer{ids[l + 1], {}, {}, nullptr, false};
+              SwapLayer layer{ids[l + 1], {}, {}, nullptr, false, false};
               memcpy(layer.src, inband.data() + 0xac + delta + 0x10 * l, 16);
               memcpy(layer.dst, inband.data() + 0x10c + delta + 0x10 * l, 16);
               iosurface::Props lp;
@@ -4200,6 +4254,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               if (iosurface::hold(id, &lp, &base)) {
                 layer.held = std::shared_ptr<void>(base, [id](void*) { iosurface::unhold(id); });
                 layer.ycbcr = lp.plane_count != 0 && scaler::knows(lp);
+                layer.valid_picture = valid_picture_layout(lp);
               }
               swap.layers.push_back(layer);
             }

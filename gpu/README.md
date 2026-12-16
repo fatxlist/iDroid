@@ -382,8 +382,10 @@ and SurfaceFlinger. Three things keep the frames one to a refresh on that way:
 
 ## Things to know
 
-- The frames go to the app's layer only while the app is in front; otherwise they fall
-  back to the panel link (copied). `adb install` ends the app and moves the
+- The frames go to the app's layer only while the app is in front; while the app is
+  connected in the background, presents are paced to about 2 per second and the panel
+  link gets those copied pictures (with no app connected they fall back to the panel link
+  at full rate). `adb install` ends the app and moves the
   package, and with it the relay; the host starts the relay anew from where the package
   is then, so opening the app again is enough.
 - With frames on the display link, a panel link client's `shot` gets a picture only once

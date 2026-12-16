@@ -35,11 +35,12 @@
 //              With flags 0 the frame is already safe to reuse. A mismatched packet never
 //              releases the frame.
 //   showing:   'IDSH', 1 or 0, supports release fences (1 or 0). Sent at connection and at
-//              each surface change. The next word is the protocol version. Version 1 apps
-//              mark attached release fences and acknowledge only after release. A host that
-//              requires version 1 uses the copied panel link with older apps. The last word
-//              is what else the app does: bit 0, it tells when frames are on the glass; bit 1,
-//              it keeps frames to their times ('IDTM').
+//              each surface change. Word c is the protocol version; version 1 apps mark
+//              attached release fences and acknowledge only after release, and a host that
+//              requires version 1 uses the copied panel link with older apps. Word d carries
+//              flags: bit 0, it tells when frames are on the glass; bit 1, it keeps frames to
+//              their times ('IDTM'); bit 2 (kDisplayShowingHidden), the app intentionally has
+//              no Android surface (distinct from a foreground layer-creation fallback).
 //   on glass:  'IDPT', sequence, time low, time high, lead. Answers a frame that asked (its
 //              bit 2) once the screen's compositor has shown it: when the panel lit it
 //              (CLOCK_MONOTONIC nanoseconds, the present fence's time; 0 where the screen
@@ -76,6 +77,7 @@ enum {
   kDisplayReleaseFence = 1u << 0,
   kDisplayTellsGlassTimes = 1u << 0,  // of 'IDSH''s last word
   kDisplayPacesFrames = 1u << 1,      // of 'IDSH''s last word
+  kDisplayShowingHidden = 1u << 2,    // of 'IDSH''s last word
 };
 
 enum { kDisplayVersion = 1 };

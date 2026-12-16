@@ -85,6 +85,7 @@ HOST_TESTS="
   coalitionpolicytest
   systemeventtest
   clipboardrestoretest
+  displaygatetest
 "
 
 have_prebuilt_tests() {
@@ -209,6 +210,7 @@ if [ -x "$CXX" ]; then
   link_test coalitionpolicytest tests/host/coalitionpolicytest.cpp "$OBJ/proc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
   link_test systemeventtest tests/host/systemeventtest.cpp
   link_test clipboardrestoretest tests/host/clipboardrestoretest.cpp
+  link_test displaygatetest tests/host/displaygatetest.cpp
   wait_pool
   rm -rf "$OBJ"
 elif [ "$1" = build ] || [ "$TARGET" != local ]; then
@@ -408,6 +410,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/clipboardrestoretest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/clipboardrestoretest.cpp -o build/host/clipboardrestoretest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/displaygatetest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/displaygatetest.cpp -o build/host/displaygatetest
 fi
 # Exercise the native Linux workqueue and its guest upcall, with no firmware.
 if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
