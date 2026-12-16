@@ -457,6 +457,8 @@ class Host {
     const uint64_t end = (size_ - RGFX_CURSOR_SPAN) & ~(kPage - 1);
     free_[RGFX_CONTEXT_ALLOCATIONS_OFFSET] = end - RGFX_CONTEXT_ALLOCATIONS_OFFSET;
     perf_.init();
+    copies_.reserve(8);
+    presents_.reserve(8);
     peers_.start([this](uint64_t watch_id) { on_peer_gone(watch_id); });
     service_ = std::thread([this] { service_loop(); });
     if (shared_pipelines_ && (taken_ & RGFX_FEATURE_PIPELINE_ANSWERS))
@@ -763,9 +765,9 @@ class Host {
           w.sent_type, w.type);
     {
       std::lock_guard<std::mutex> presents(present_lock_);
-      for (const auto& [seqno, surface] : presents_)
-        say("  the present of surface %u (control message %llu) is not answered", surface,
-            (unsigned long long)seqno);
+      for (const auto& pp : presents_)
+        say("  the present of surface %u (control message %llu) is not answered", pp.surface,
+            (unsigned long long)pp.seqno);
     }
     {
       std::lock_guard<std::mutex> surfaces(surface_lock_);
@@ -970,12 +972,7 @@ class Host {
         std::vector<uint8_t> bytes;
       };
       std::vector<PendingReply> pending_replies;
-      bool copied = false;
       auto flush_control = [&]() {
-        if (copied) {
-          copy_changed_.notify_all();
-          copied = false;
-        }
         if (!pending_replies.empty()) {
           bool deferred_answered = false;
           {
@@ -1019,30 +1016,42 @@ class Host {
         uint64_t produced = load64(ring0_complete() + kProducer);
         while (consumed_ != produced) {
           volatile uint8_t* rec = ring0_complete() + RGFX_RING_HEADER_SIZE + consumed_ % data;
-          RgfxMsgHeader h = {};
-          memcpy(&h, const_cast<uint8_t*>(rec), sizeof(uint32_t) * 2);
-          if (h.size < 8 || h.size % 8 || h.size > data - consumed_ % data) {
-            say("a broken record on the control completion ring (type %u, size %u)", h.type, h.size);
+          uint32_t head[2];
+          memcpy(head, const_cast<uint8_t*>(rec), sizeof head);
+          const uint32_t rtype = head[0];
+          const uint32_t rsize = head[1];
+          if (rsize < 8 || rsize % 8 || rsize > data - consumed_ % data) {
+            say("a broken record on the control completion ring (type %u, size %u)", head[0], head[1]);
             abort();
           }
-          std::vector<uint8_t> bytes(h.size);
-          memcpy(bytes.data(), const_cast<uint8_t*>(rec), h.size);
-          consumed_ += h.size;
-          store64(ring0_complete() + kConsumer, consumed_);
-          if (h.type == RGFX_MSG_PAD || h.size < sizeof h) continue;
-          memcpy(&h, bytes.data(), sizeof h);
-          if (h.type == kPresentCopied) {
-            {
-              std::lock_guard<std::mutex> hold(present_lock_);
-              auto pending = copies_.find(h.seqno);
-              if (pending != copies_.end()) {
-                pending->second = CopyState::kDrawn;
-                copied = true;
-              }
-            }
-            if (copied) flush_control();
+          if (rtype == RGFX_MSG_PAD || rsize < sizeof(RgfxMsgHeader)) {
+            consumed_ += rsize;
+            store64(ring0_complete() + kConsumer, consumed_);
             continue;
           }
+          RgfxMsgHeader h = {};
+          if (rsize >= sizeof h) memcpy(&h, const_cast<uint8_t*>(rec), sizeof h);
+          if (rtype == kPresentCopied && rsize >= sizeof(RgfxMsgHeader)) {
+            consumed_ += rsize;
+            store64(ring0_complete() + kConsumer, consumed_);
+            bool drew = false;
+            {
+              std::lock_guard<std::mutex> hold(present_lock_);
+              for (auto& c : copies_) {
+                if (c.seqno == h.seqno) {
+                  c.state = CopyState::kDrawn;
+                  drew = true;
+                  break;
+                }
+              }
+            }
+            if (drew) copy_changed_.notify_all();
+            continue;
+          }
+          std::vector<uint8_t> bytes(rsize);
+          memcpy(bytes.data(), const_cast<uint8_t*>(rec), rsize);
+          consumed_ += rsize;
+          store64(ring0_complete() + kConsumer, consumed_);
           if (h.type == RGFX_EVT_COMPLETE && present_answered(h.seqno, status_of(bytes))) continue;
           pending_replies.push_back({h.seqno, h.type, std::move(bytes)});
           if (pending_replies.size() >= 64) flush_control();
@@ -1073,6 +1082,16 @@ class Host {
         }
       }
       if (completed) queues_changed_.notify_all();
+      // Pick up lazily spawned frame/vGPU threads (rvg-lane-*, rvg-ring0-*) that appear
+      // after QueueCreate or within apply_placement()'s 500 ms cooldown.
+      static std::atomic<uint64_t> last_placement_ns{0};
+      struct timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      const uint64_t now_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+      uint64_t prev = last_placement_ns.load(std::memory_order_relaxed);
+      if (now_ns - prev >= 2000000000ull &&
+          last_placement_ns.compare_exchange_strong(prev, now_ns, std::memory_order_relaxed))
+        perf_.apply_placement();
     }
   }
 
@@ -3456,11 +3475,22 @@ class Host {
     // while the layer is hidden that drops it.
     display_out_->note_presented(swap, not_before_ns);
     const uint64_t seqno = post_present(surface);
-    auto pending = copies_.emplace(seqno, CopyState::kPending).first;
+    copies_.push_back({seqno, CopyState::kPending});
+    auto state_of = [&]() -> CopyState {
+      for (const auto& c : copies_)
+        if (c.seqno == seqno) return c.state;
+      return CopyState::kPending;
+    };
     copy_changed_.wait_for(hold, std::chrono::milliseconds(kPresentDrawnMs),
-                           [&] { return pending->second != CopyState::kPending; });
-    const CopyState state = pending->second;
-    copies_.erase(pending);
+                           [&] { return state_of() != CopyState::kPending; });
+    const CopyState state = state_of();
+    for (size_t i = 0; i < copies_.size(); ++i) {
+      if (copies_[i].seqno == seqno) {
+        copies_[i] = copies_.back();
+        copies_.pop_back();
+        break;
+      }
+    }
     if (state == CopyState::kRefused) {
       display_out_->forget_presented(swap);
       return kIOReturnUnsupported;
@@ -3479,13 +3509,6 @@ class Host {
       if (now > since_ns)
         frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns),
                            drawn);
-      // Pick up lazily spawned frame/vGPU threads (rvg-lane-*, rvg-ring0-*) that appear
-      // after QueueCreate or within apply_placement()'s 500 ms cooldown.
-      static std::atomic<uint64_t> last_placement_ns{0};
-      uint64_t prev = last_placement_ns.load(std::memory_order_relaxed);
-      if (now - prev >= 2000000000ull &&
-          last_placement_ns.compare_exchange_strong(prev, now, std::memory_order_relaxed))
-        perf_.apply_placement();
     }
     return kIOReturnSuccess;
   }
@@ -3526,7 +3549,7 @@ class Host {
     }
     uint64_t seqno = 0;
     post(cached ? bytes_of(message) : bytes_of(message.show), 0, nullptr, &seqno, [] { return false; });
-    presents_[seqno] = surface;
+    presents_.push_back({seqno, surface});
     shown_surface_ = surface;
     shown_seqno_ = seqno;
     return seqno;
@@ -3535,23 +3558,35 @@ class Host {
   // The control ring's answer `seqno`, where it is a present's (the service thread).
   bool present_answered(uint64_t seqno, uint32_t status) {
     std::lock_guard<std::mutex> hold(present_lock_);
-    auto it = presents_.find(seqno);
-    if (it == presents_.end()) return false;
+    size_t idx = presents_.size();
+    for (size_t i = 0; i < presents_.size(); ++i) {
+      if (presents_[i].seqno == seqno) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx == presents_.size()) return false;
+    const uint32_t surface = presents_[idx].surface;
+    presents_[idx] = presents_.back();
+    presents_.pop_back();
     if (status == RGFX_STATUS_OK) {
       refused_surface_ = 0;
     } else {
       // A refused replacement leaves the previous surface on the display.
       if (seqno == shown_seqno_) shown_block_ = 0;
-      refused_surface_ = it->second;
-      if (auto pending = copies_.find(seqno); pending != copies_.end()) {
-        pending->second = CopyState::kRefused;
-        copy_changed_.notify_all();
+      refused_surface_ = surface;
+      bool notified = false;
+      for (auto& c : copies_) {
+        if (c.seqno == seqno) {
+          c.state = CopyState::kRefused;
+          notified = true;
+        }
       }
+      if (notified) copy_changed_.notify_all();
       if (++presents_refused_ <= 10 || presents_refused_ % 256 == 0)
-        say("the display: the present of surface %u was answered %u (%u so far)", it->second, status,
+        say("the display: the present of surface %u was answered %u (%u so far)", surface, status,
             presents_refused_);
     }
-    presents_.erase(it);
     return true;
   }
 
@@ -3685,9 +3720,11 @@ class Host {
   enum class CopyState : uint8_t { kPending, kDrawn, kRefused };
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   std::condition_variable copy_changed_;
-  std::map<uint64_t, CopyState> copies_;  // one entry per caller waiting for its own draw
+  struct PendingCopy { uint64_t seqno; CopyState state; };
+  struct PendingPresent { uint64_t seqno; uint32_t surface; };
+  std::vector<PendingCopy> copies_;      // one entry per caller waiting for its own draw (flat: avoids std::map node churn per present)
   uint32_t present_ids_ = 0;
-  std::map<uint64_t, uint32_t> presents_;  // the presents not yet answered: seqno -> surface
+  std::vector<PendingPresent> presents_;  // the presents not yet answered (flat)
   uint32_t refused_surface_ = 0;
   uint32_t shown_surface_ = 0;  // the last asked for, 0 for none
   uint64_t shown_seqno_ = 0;

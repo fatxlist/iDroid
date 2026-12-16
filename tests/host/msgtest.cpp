@@ -230,6 +230,48 @@ int main() {
   Received phys = roundtrip(port, 0, 64);  // MACH_MSG_PHYSICAL_COPY
   check(phys.deallocate == 0, "physical copy: receiver keeps it");
 
+  // OOL data with dealloc=1 is copied in before g->lock and freed by the sender afterwards.
+  {
+    uint8_t* payload = static_cast<uint8_t*>(malloc(32));
+    uint8_t expect[32];
+    for (int i = 0; i < 32; ++i) payload[i] = expect[i] = static_cast<uint8_t>(i + 3);
+    uint8_t msg[24 + 4 + 16 + 8] = {};
+    uint32_t bits = 0x80000000u | 20, size = sizeof msg, remote = port, id = 0x4343, ndesc = 1;
+    uint64_t address = reinterpret_cast<uint64_t>(payload);
+    memcpy(msg, &bits, 4);
+    memcpy(msg + 4, &size, 4);
+    memcpy(msg + 8, &remote, 4);
+    memcpy(msg + 20, &id, 4);
+    memcpy(msg + 24, &ndesc, 4);
+    memcpy(msg + 28, &address, 8);
+    msg[28 + 8] = 1;  // deallocate
+    msg[28 + 9] = 0;  // physical copy
+    msg[28 + 11] = 1;  // MACH_MSG_OOL_DESCRIPTOR
+    uint32_t sz = 32;
+    memcpy(msg + 28 + 12, &sz, 4);
+    trap::Ctx ctx{};
+    ipc::MsgArgs a{};
+    a.options = 1;
+    a.bits = bits;
+    a.send_size = size;
+    a.remote = port;
+    a.id = id;
+    a.buf = reinterpret_cast<uint64_t>(msg);
+    check(ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS, "send dealloc OOL");
+    uint8_t rcv[512 + 68] = {};
+    ipc::MsgArgs b{};
+    b.options = 2;
+    b.buf = reinterpret_cast<uint64_t>(rcv);
+    b.rcv_size = sizeof rcv;
+    b.rcv_name = port;
+    check(ipc::mach_msg(ctx, b) == ipc::MACH_MSG_SUCCESS, "receive dealloc OOL");
+    uint64_t got_addr = 0;
+    memcpy(&got_addr, rcv + 28, 8);
+    check(got_addr && memcmp(reinterpret_cast<void*>(got_addr), expect, 32) == 0,
+          "dealloc OOL copied before sender frees it");
+    vm::deallocate(got_addr, 32);
+  }
+
   // A registry entry's port: one, whoever looks it up, until its last reference goes.
   {
     uint32_t a = ipc::io_object_port(7), b = ipc::io_object_port(7), c = ipc::io_object_port(8);

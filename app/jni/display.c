@@ -24,9 +24,11 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/resource.h>
@@ -138,7 +140,9 @@ static APerformanceHintManager* (*g_hint_mgr)(void);
 static APerformanceHintSession* (*g_hint_create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
 static int (*g_hint_update_target)(APerformanceHintSession*, int64_t);
 static int (*g_hint_report_work)(APerformanceHintSession*, int64_t);
+static int (*g_hint_notify_workload)(APerformanceHintSession*, bool, bool, const char*);
 static APerformanceHintSession* g_hint_session;
+static int64_t g_hint_last_frame_ns;          // listener thread: last frame's start time (0: none)
 static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate (g_lock)
 static int64_t g_hint_applied_ns;             // the target the session was told (listener thread)
 static _Atomic float g_display_rate;          // live presented display refresh rate in Hz (0: unset)
@@ -160,6 +164,8 @@ static void hint_init_for_tid(int32_t tid) {
         dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
     g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
         dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
+    g_hint_notify_workload = (int (*)(APerformanceHintSession*, bool, bool, const char*))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_notifyWorkloadIncrease");
   }
   if (!g_hint_mgr || !g_hint_create || g_hint_session) return;
   APerformanceHintManager* mgr = g_hint_mgr();
@@ -180,8 +186,8 @@ static void hint_init_for_tid(int32_t tid) {
   }
 }
 
-// This revision uses the Android 13+ work-duration session API and omits the
-// Android 16 workload-increase hint (APerformanceHint_notifyWorkloadIncrease).
+// Uses the Android 13+ work-duration session API, plus Android 16's workload-increase hint
+// (APerformanceHint_notifyWorkloadIncrease) when frames resume after an idle gap.
 // The layer's frame rate goes with the next transaction where it changed (g_lock held).
 // Prefer Android 12's ASurfaceTransaction_setFrameRateWithChangeStrategy so the panel holds
 // iOS's rate (e.g. 120 Hz) even when the picture stands still; fall back to Android 11's call.
@@ -315,8 +321,32 @@ static void free_release(struct FrameRelease* frame) {
   free(frame);
 }
 
-static void* release_after_fence(void* context) {
-  struct FrameRelease* frame = context;
+// Deferred releases wait for their fence and send the ACK from one persistent worker thread
+// instead of spawning a thread per frame.
+enum { kReleasePending = 32 };
+
+// One active release slot in the worker thread, waiting for its fence or for the socket to
+// become writable. Slots are never shifted while a poll result is being processed: each slot
+// holds a heap FrameRelease* until its socket and fence are done.
+struct ReleaseSlot {
+  struct FrameRelease* frame;
+  int sock;         // duplicate of g_client for this slot, -1 when unused
+  int fence_ready;  // fence already ready; only wait for the socket to drain
+};
+
+static pthread_mutex_t g_rel_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct FrameRelease* g_rel_queue[kReleasePending];
+static int g_rel_head, g_rel_count;
+static int g_rel_wake = -1;  // eventfd, worker local after init
+static int g_rel_started;
+
+// Moves the oldest queued frame to a free worker slot. Returns 1 if a queued frame was
+// processed (adopted or dropped), 0 if the queue is empty. g_rel_lock held.
+static int release_take(struct ReleaseSlot* slot) {
+  if (g_rel_count <= 0) return 0;
+  struct FrameRelease* frame = g_rel_queue[g_rel_head];
+  g_rel_head = (g_rel_head + 1) % kReleasePending;
+  --g_rel_count;
   int fd = -1;
   pthread_mutex_lock(&g_client_lock);
   if (frame->generation == g_generation && g_client >= 0) {
@@ -324,27 +354,121 @@ static void* release_after_fence(void* context) {
     if (fd < 0) shutdown(g_client, SHUT_RDWR);
   }
   pthread_mutex_unlock(&g_client_lock);
-  if (fd >= 0) {
-    const short closed = POLLRDHUP | POLLHUP | POLLERR | POLLNVAL;
-    struct pollfd p[] = {{fd, POLLRDHUP, 0}, {frame->fence, POLLIN, 0}};
-    if (frame->fence < 0) p[0].events |= POLLOUT;
-    for (;;) {
-      int ready;
-      do ready = poll(p, 2, -1);
-      while (ready < 0 && errno == EINTR);
-      if (p[0].revents & closed) break;
-      if (ready < 0 || (p[1].revents & (POLLERR | POLLHUP | POLLNVAL))) {
-        abort_release(frame);
-        break;
-      }
-      if (!(p[1].revents & POLLIN) && !(p[0].revents & POLLOUT)) continue;
-      if (acknowledge(frame, -1) != EAGAIN) break;
-      p[1].fd = -1;
-      p[0].events |= POLLOUT;
-    }
-    close(fd);
+  if (fd < 0) {
+    free_release(frame);
+    return 1;
   }
-  free_release(frame);
+  slot->frame = frame;
+  slot->sock = fd;
+  slot->fence_ready = 0;
+  return 1;
+}
+
+static void release_worker_loop(void) {
+  pthread_setname_np(pthread_self(), "display-rel");
+  struct ReleaseSlot slots[kReleasePending];
+  memset(slots, 0, sizeof slots);
+  for (int i = 0; i < kReleasePending; ++i) slots[i].sock = -1;
+  const short closed = POLLRDHUP | POLLHUP | POLLERR | POLLNVAL;
+  for (;;) {
+    struct pollfd pfd[kReleasePending * 2 + 1];
+    int slot_of[kReleasePending * 2 + 1];
+    int fence_of[kReleasePending * 2 + 1];
+    int n = 0;
+    const int wake_i = n;
+    pfd[n].fd = g_rel_wake;
+    pfd[n].events = POLLIN;
+    pfd[n].revents = 0;
+    slot_of[n] = -1;
+    fence_of[n] = 0;
+    ++n;
+    for (int i = 0; i < kReleasePending; ++i) {
+      struct ReleaseSlot* s = &slots[i];
+      if (s->sock < 0) continue;
+      struct pollfd* ps = &pfd[n];
+      ps->fd = s->sock;
+      ps->events = POLLRDHUP | ((s->frame->fence < 0 || s->fence_ready) ? POLLOUT : 0);
+      ps->revents = 0;
+      slot_of[n] = i;
+      fence_of[n] = 0;
+      ++n;
+      if (s->frame->fence >= 0 && !s->fence_ready) {
+        struct pollfd* pf = &pfd[n];
+        pf->fd = s->frame->fence;
+        pf->events = POLLIN;
+        pf->revents = 0;
+        slot_of[n] = i;
+        fence_of[n] = 1;
+        ++n;
+      }
+    }
+    int ready;
+    do ready = poll(pfd, (nfds_t)n, -1);
+    while (ready < 0 && errno == EINTR);
+    if (pfd[wake_i].revents & POLLIN) {
+      uint64_t drained;
+      while (read(g_rel_wake, &drained, sizeof drained) > 0) {
+      }
+      pthread_mutex_lock(&g_rel_lock);
+      for (int i = 0; i < kReleasePending && g_rel_count > 0; ++i) {
+        if (slots[i].sock >= 0) continue;
+        if (!release_take(&slots[i])) break;
+      }
+      pthread_mutex_unlock(&g_rel_lock);
+      continue;
+    }
+    if (ready < 0) {
+      for (int i = 0; i < kReleasePending; ++i) {
+        if (slots[i].sock < 0) continue;
+        abort_release(slots[i].frame);
+        close(slots[i].sock);
+        free_release(slots[i].frame);
+        slots[i].sock = -1;
+      }
+      continue;
+    }
+    for (int i = 0; i < n; ++i) {
+      int si = slot_of[i];
+      if (si < 0 || !pfd[i].revents) continue;
+      struct ReleaseSlot* s = &slots[si];
+      if (s->sock < 0) continue;
+      if (!fence_of[i]) {
+        if (pfd[i].revents & closed) {
+          close(s->sock);
+          free_release(s->frame);
+          s->sock = -1;
+          continue;
+        }
+        if (!(pfd[i].revents & POLLOUT)) continue;
+        if (acknowledge(s->frame, -1) != EAGAIN) {
+          close(s->sock);
+          free_release(s->frame);
+          s->sock = -1;
+        }
+      } else {
+        if (pfd[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+          abort_release(s->frame);
+          close(s->sock);
+          free_release(s->frame);
+          s->sock = -1;
+          continue;
+        }
+        if (!(pfd[i].revents & POLLIN)) continue;
+        if (acknowledge(s->frame, -1) != EAGAIN) {
+          close(s->sock);
+          free_release(s->frame);
+          s->sock = -1;
+        } else {
+          s->fence_ready = 1;
+        }
+      }
+    }
+  }
+}
+
+static void* release_worker(void* unused) {
+  (void)unused;
+  release_worker_loop();
   return NULL;
 }
 
@@ -359,13 +483,41 @@ static int release_now(const struct FrameRelease* frame) {
 // Takes ownership of both the heap context and the frame's release fence.
 static void defer_release(struct FrameRelease* frame) {
   // At most the image reader's in-flight frames can be waiting on this path.
-  pthread_t worker;
-  if (pthread_create(&worker, NULL, release_after_fence, frame) == 0) {
-    pthread_detach(worker);
+  pthread_mutex_lock(&g_rel_lock);
+  if (g_rel_count >= kReleasePending) {
+    pthread_mutex_unlock(&g_rel_lock);
+    abort_release(frame);
+    free_release(frame);
     return;
   }
-  abort_release(frame);
-  free_release(frame);
+  if (!g_rel_started) {
+    int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (wake < 0) {
+      pthread_mutex_unlock(&g_rel_lock);
+      abort_release(frame);
+      free_release(frame);
+      return;
+    }
+    g_rel_wake = wake;
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, release_worker, NULL) != 0) {
+      close(wake);
+      g_rel_wake = -1;
+      pthread_mutex_unlock(&g_rel_lock);
+      abort_release(frame);
+      free_release(frame);
+      return;
+    }
+    pthread_detach(worker);
+    g_rel_started = 1;
+  }
+  int tail = (g_rel_head + g_rel_count) % kReleasePending;
+  g_rel_queue[tail] = frame;
+  ++g_rel_count;
+  uint64_t one = 1;
+  ssize_t written = write(g_rel_wake, &one, sizeof one);
+  (void)written;
+  pthread_mutex_unlock(&g_rel_lock);
 }
 
 static void on_buffer_release(void* context, int fence) {
@@ -830,6 +982,7 @@ static void serve(int fd) {
   g_display_sent_ns = 0;
   memset(g_frame_times, 0, sizeof g_frame_times);
   g_frame_idx = 0;
+  g_hint_last_frame_ns = 0;
   pthread_mutex_unlock(&g_client_lock);
   g_on_screen = 0;
   g_layer_shown = 0;
@@ -958,6 +1111,10 @@ static void serve(int fd) {
       }
       send_display_refresh_locked();
       pthread_mutex_unlock(&g_client_lock);
+      if (g_hint_session && g_hint_notify_workload && g_hint_last_frame_ns > 0 && had_frame &&
+          t0 - g_hint_last_frame_ns > 250000000LL)
+        g_hint_notify_workload(g_hint_session, true, true, "idroid-display-resume");
+      if (had_frame) g_hint_last_frame_ns = t0;
       if (g_hint_session && want != g_hint_applied_ns && g_hint_update_target &&
           g_hint_update_target(g_hint_session, want) == 0)
         g_hint_applied_ns = want;
@@ -978,6 +1135,7 @@ static void serve(int fd) {
   g_display_sent_ns = 0;
   memset(g_frame_times, 0, sizeof g_frame_times);
   g_frame_idx = 0;
+  g_hint_last_frame_ns = 0;
   // Wake workers holding a duplicate of this socket before we close the connection.
   shutdown(fd, SHUT_RDWR);
   pthread_mutex_unlock(&g_client_lock);

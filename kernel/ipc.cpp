@@ -605,6 +605,7 @@ void destroy_set(uint32_t set_id, bool wake_self = true) {
 }
 
 void destroy_msg(Msg* m);
+void free_msg_storage(Msg* m);
 void enqueue(uint32_t port_id, Msg* m);
 
 // A notification from the kernel: header + NDR + one u32 (mscount / name).
@@ -1105,6 +1106,179 @@ struct DeallocList {
   }
 };
 
+// Conservative lockless hint (for callers outside g->lock): true only when the name is
+// well-formed and definitely names a kobj port; uncertain/racy cases take the locked path.
+bool is_likely_kobj(uint32_t name) {
+  if (g_task < 0 || g_task >= kMaxTasks) return true;
+  if (!name || name == kDead || (name & 0xFF) != 3) return true;
+  uint32_t idx = name >> 8;
+  if (idx >= kMaxNames) return true;
+  const Entry& e = g_names_all[static_cast<size_t>(g_task) * kMaxNames + idx];
+  if (!__atomic_load_n(&e.used, __ATOMIC_RELAXED)) return true;
+  uint32_t port = __atomic_load_n(&e.port, __ATOMIC_RELAXED);
+  if (!port || port >= kMaxPorts) return true;
+  Kind kind = reinterpret_cast<const std::atomic<Kind>*>(&g->ports[port].kind)
+                  ->load(std::memory_order_relaxed);
+  return kind == Kind::kKobj;
+}
+
+// Phase 1 of copyin (outside g->lock): allocate and copy the payload and OOL buffers, but
+// take no port rights and deallocate nothing. Port names/dispositions are left raw in
+// d.port/d.ports[k] and d.right for commit_copyin_rights() under g->lock.
+uint64_t prepare_copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t id, Msg** out,
+                            DeallocList* deallocs) {
+  Msg* m = shm::make<Msg>();
+  m->bits = bits & 0x80000000u;
+  m->id = id;
+  m->sender_uid = proc::cred().euid;
+  m->sender_gid = proc::cred().egid;
+  m->sender_ruid = proc::cred().ruid;
+  m->sender_rgid = proc::cred().rgid;
+  m->sender_asid = proc::asid();
+  m->sender_auid = trap::audit_auid_of(m->sender_asid);
+  if (size < 24) {
+    destroy_msg(m);
+    return MACH_SEND_INVALID_DATA;
+  }
+  const uint8_t* p = buf + 24;
+  const uint8_t* end = buf + size;
+  if (bits & 0x80000000u) {
+    if (p + 4 > end) {
+      destroy_msg(m);
+      return MACH_SEND_INVALID_DATA;
+    }
+    uint32_t count;
+    memcpy(&count, p, 4);
+    p += 4;
+    if (count > 1024) {
+      destroy_msg(m);
+      return MACH_SEND_INVALID_DATA;
+    }
+    m->descs = shm::make<Desc>(count ? count : 1);
+    for (uint32_t i = 0; i < count; ++i) {
+      if (p + 12 > end) {
+        m->ndesc = i;
+        destroy_msg(m);
+        return MACH_SEND_INVALID_DATA;
+      }
+      Desc& d = m->descs[i];
+      d.type = p[11];
+      if (d.type == 0) {
+        uint32_t name;
+        memcpy(&name, p, 4);
+        d.port = name;
+        d.right = p[10];
+        p += 12;
+      } else if (d.type == 4) {
+        if (p + 16 > end) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_DATA;
+        }
+        uint32_t name;
+        memcpy(&d.guard_ctx, p, 8);
+        memcpy(&d.guard_flags, p + 8, 2);
+        memcpy(&name, p + 12, 4);
+        d.port = name;
+        d.right = p[10];
+        p += 16;
+      } else if (d.type == 1 || d.type == 3) {
+        if (p + 16 > end) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_DATA;
+        }
+        uint64_t addr;
+        uint32_t sz;
+        memcpy(&addr, p, 8);
+        memcpy(&sz, p + 12, 4);
+        d.dealloc = p[8];
+        d.copy = p[9];
+        d.size = sz;
+        if (sz) {
+          d.data = static_cast<uint8_t*>(shm::alloc_raw(sz));
+          memcpy(d.data, reinterpret_cast<void*>(addr), sz);
+          if (d.dealloc) deallocs->add(addr, sz);
+        }
+        p += 16;
+      } else if (d.type == 2) {
+        if (p + 16 > end) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_DATA;
+        }
+        uint64_t addr;
+        uint32_t cnt;
+        memcpy(&addr, p, 8);
+        memcpy(&cnt, p + 12, 4);
+        d.dealloc = p[8];
+        d.count = cnt;
+        d.right = p[10];
+        d.ports = shm::make<uint32_t>(cnt ? cnt : 1);
+        d.rights = shm::make<uint8_t>(cnt ? cnt : 1);
+        const uint32_t* nm = reinterpret_cast<const uint32_t*>(addr);
+        for (uint32_t k = 0; k < cnt; ++k) memcpy(&d.ports[k], &nm[k], 4);
+        if (d.dealloc && cnt) deallocs->add(addr, cnt * 4ull);
+        p += 16;
+      } else {
+        m->ndesc = i;
+        destroy_msg(m);
+        return MACH_SEND_INVALID_DATA;
+      }
+      m->ndesc = i + 1;
+    }
+  }
+  if (p > end) {
+    destroy_msg(m);
+    return MACH_SEND_INVALID_DATA;
+  }
+  if (p != end) {
+    m->init_body(static_cast<uint32_t>(end - p));
+    memcpy(m->body, p, m->body_len);
+  }
+  *out = m;
+  return MACH_MSG_SUCCESS;
+}
+
+// Phase 2 of copyin (under g->lock): transfer reply/descriptor port rights into the message.
+// On failure releases any rights already taken and frees the message storage.
+uint64_t commit_copyin_rights(Msg* m, uint32_t bits, uint32_t local, DeallocList* deallocs) {
+  (void)deallocs;
+  m->sender_pid = g->tasks[g_task].pid;
+  uint32_t local_disp = (bits >> 8) & 0x1F;
+  if (local && !copyin(local, local_disp, &m->reply_port, &m->reply_right)) {
+    free_msg_storage(m);
+    return MACH_SEND_INVALID_RIGHT;
+  }
+  if (local && m->reply_right == R_NONE) m->reply_right = result_type(local_disp);
+  if (m->bits & 0x80000000u) {
+    for (uint32_t i = 0; i < m->ndesc; ++i) {
+      Desc& d = m->descs[i];
+      const uint32_t disp = d.right;
+      if (d.type == 0) {
+        uint32_t name = d.port;
+        if (!copyin(name, disp, &d.port, &d.right)) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_RIGHT;
+        }
+        if (d.right == R_NONE) d.right = result_type(disp);
+      } else if (d.type == 4) {
+        uint32_t name = d.port;
+        copyin(name, disp, &d.port, &d.right);
+        if (d.right == R_NONE) d.right = result_type(disp);
+      } else if (d.type == 2) {
+        for (uint32_t k = 0; k < d.count; ++k) {
+          uint32_t name = d.ports[k];
+          copyin(name, disp, &d.ports[k], &d.rights[k]);
+          if (d.rights[k] == R_NONE) d.rights[k] = result_type(disp);
+        }
+      }
+    }
+  }
+  return MACH_MSG_SUCCESS;
+}
+
 uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t local, uint32_t id,
                     Msg** out, DeallocList* deallocs = nullptr) {
   Msg* m = shm::make<Msg>();
@@ -1119,13 +1293,21 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
   m->sender_auid = trap::audit_auid_of(m->sender_asid);
   uint32_t local_disp = (bits >> 8) & 0x1F;
   if (local && !copyin(local, local_disp, &m->reply_port, &m->reply_right)) {
-    shm::free(m);
+    free_msg_storage(m);
     return MACH_SEND_INVALID_RIGHT;
   }
   if (local && m->reply_right == R_NONE) m->reply_right = result_type(local_disp);
+  if (size < 24) {
+    destroy_msg(m);
+    return MACH_SEND_INVALID_DATA;
+  }
   const uint8_t* p = buf + 24;
   const uint8_t* end = buf + size;
   if (bits & 0x80000000u) {
+    if (p + 4 > end) {
+      destroy_msg(m);
+      return MACH_SEND_INVALID_DATA;
+    }
     uint32_t count;
     memcpy(&count, p, 4);
     p += 4;
@@ -1135,6 +1317,11 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
     }
     m->descs = shm::make<Desc>(count ? count : 1);
     for (uint32_t i = 0; i < count; ++i) {
+      if (p + 12 > end) {
+        m->ndesc = i;
+        destroy_msg(m);
+        return MACH_SEND_INVALID_DATA;
+      }
       Desc& d = m->descs[i];
       d.type = p[11];
       if (d.type == 0) {
@@ -1148,6 +1335,11 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
         if (d.right == R_NONE) d.right = result_type(p[10]);
         p += 12;
       } else if (d.type == 4) {
+        if (p + 16 > end) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_DATA;
+        }
         uint32_t name;
         memcpy(&d.guard_ctx, p, 8);
         memcpy(&d.guard_flags, p + 8, 2);
@@ -1156,6 +1348,11 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
         if (d.right == R_NONE) d.right = result_type(p[10]);
         p += 16;
       } else if (d.type == 1 || d.type == 3) {
+        if (p + 16 > end) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_DATA;
+        }
         uint64_t addr;
         uint32_t sz;
         memcpy(&addr, p, 8);
@@ -1173,6 +1370,11 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
         }
         p += 16;
       } else if (d.type == 2) {
+        if (p + 16 > end) {
+          m->ndesc = i;
+          destroy_msg(m);
+          return MACH_SEND_INVALID_DATA;
+        }
         uint64_t addr;
         uint32_t cnt;
         memcpy(&addr, p, 8);
@@ -2876,37 +3078,64 @@ bool io_interest_notify(uint64_t key, uint32_t msg_id, const void* body, uint32_
 
 uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_t* msg, uint32_t size,
                      uint64_t reply_notifier) {
-  IpcHold h;
-  const uint32_t notifier = port_for_key(reply_notifier);
-  uint32_t dest_id;
-  uint8_t right;
-  if (!copyin(dest_name, dest_disposition, &dest_id, &right) || !dest_id || dest_id == kDead) {
-    drop_send(notifier);
-    return MACH_SEND_INVALID_DEST;
+  DeallocList deallocs;
+  Msg* pre = nullptr;
+  uint64_t prep_err = MACH_MSG_SUCCESS;
+  if (size >= 24) {
+    uint32_t bits, id;
+    memcpy(&bits, msg, 4);
+    memcpy(&id, msg + 20, 4);
+    prep_err = prepare_copyin_msg(msg, size, bits & ~0x1F1Fu, id, &pre, &deallocs);
   }
-  uint32_t bits, id;
-  memcpy(&bits, msg, 4);
-  memcpy(&id, msg + 20, 4);
-  Msg* m;
-  uint64_t r = copyin_msg(msg, size, bits & ~0x1F1Fu, 0, id, &m);
-  if (r) {
-    release_right(dest_id, right);
-    drop_send(notifier);
-    return r;
+  uint32_t notifier = 0;
+  uint64_t r = MACH_MSG_SUCCESS;
+  {
+    IpcHold h;
+    notifier = port_for_key(reply_notifier);
+    uint32_t dest_id;
+    uint8_t right;
+    if (!copyin(dest_name, dest_disposition, &dest_id, &right) || !dest_id || dest_id == kDead) {
+      drop_send(notifier);
+      r = MACH_SEND_INVALID_DEST;
+    } else {
+      Msg* m = nullptr;
+      if (size >= 24) {
+        if (prep_err) {
+          r = prep_err;
+        } else {
+          m = pre;
+          pre = nullptr;
+          r = commit_copyin_rights(m, static_cast<uint32_t>(0), 0, &deallocs);
+        }
+      } else {
+        uint32_t bits, id;
+        memcpy(&bits, msg, 4);
+        memcpy(&id, msg + 20, 4);
+        r = copyin_msg(msg, size, bits & ~0x1F1Fu, 0, id, &m, &deallocs);
+      }
+      if (r) {
+        release_right(dest_id, right);
+        drop_send(notifier);
+      } else {
+        m->sender_pid = 0;
+        m->sender_uid = m->sender_gid = 0;
+        m->sender_ruid = m->sender_rgid = 0;
+        m->sender_auid = -1;
+        m->sender_asid = 100000;
+        m->dest_right = right;
+        if (right == R_SEND) m->dest_send_port = dest_id;
+        if (notifier) {
+          if (m->descs) m->descs[0].port = notifier;
+          m->starts_io_interest = true;
+        }
+        enqueue(dest_id, m);
+        r = MACH_MSG_SUCCESS;
+      }
+    }
   }
-  m->sender_pid = 0;
-  m->sender_uid = m->sender_gid = 0;
-  m->sender_ruid = m->sender_rgid = 0;
-  m->sender_auid = -1;
-  m->sender_asid = 100000;
-  m->dest_right = right;
-  if (right == R_SEND) m->dest_send_port = dest_id;
-  if (notifier) {
-    m->descs[0].port = notifier;
-    m->starts_io_interest = true;
-  }
-  enqueue(dest_id, m);
-  return MACH_MSG_SUCCESS;
+  deallocs.run();
+  free_msg_storage(pre);
+  return r;
 }
 
 uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
@@ -2918,6 +3147,12 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
     int32_t kpid = -1;
     uint64_t send_err = MACH_MSG_SUCCESS;
     DeallocList deallocs;
+    // Prepare the message payload outside g->lock when the destination is definitely not a
+    // kobject port; the lock path re-checks the destination and commits rights under lock.
+    Msg* pre = nullptr;
+    uint64_t prep_err = MACH_MSG_SUCCESS;
+    if (!is_likely_kobj(a.remote))
+      prep_err = prepare_copyin_msg(buf, a.send_size, a.bits, a.id, &pre, &deallocs);
     {
       IpcHold h;
       Entry* re = entry(a.remote);
@@ -2939,8 +3174,16 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
                de ? de->was_port : 0);
           send_err = MACH_SEND_INVALID_DEST;
         } else {
-          Msg* m;
-          send_err = copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &m, &deallocs);
+          Msg* m = nullptr;
+          if (prep_err) {
+            send_err = prep_err;
+          } else if (pre) {
+            m = pre;
+            pre = nullptr;
+            send_err = commit_copyin_rights(m, a.bits, a.local, &deallocs);
+          } else {
+            send_err = copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &m, &deallocs);
+          }
           if (!send_err) {
             m->dest_right = right == R_RECEIVE ? R_SEND : right;
             if (right == R_SEND) m->dest_send_port = dest_id;
@@ -2951,7 +3194,8 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
         }
       }
     }
-    deallocs.run();
+    free_msg_storage(pre);
+    if (kind == mig::Kobj::kNone) deallocs.run();
     if (send_err) return send_err;
     if (kind != mig::Kobj::kNone) {
       mig::Request rq{a.bits, a.send_size, a.remote, a.local, a.voucher, a.id, buf + 24};
@@ -3047,6 +3291,8 @@ int mk_timer_destroy(uint32_t name) {
 }
 
 int mk_timer_arm(uint32_t name, uint64_t deadline) {
+  const uint64_t now_abs = commpage::absolute_time();
+  const uint64_t now_mono = mono_now_ns();
   bool need_kick = false;
   {
     IpcHold h;
@@ -3054,8 +3300,6 @@ int mk_timer_arm(uint32_t name, uint64_t deadline) {
     if (!e || g->ports[e->port].kind != Kind::kTimer) return 4;
     g->ports[e->port].deadline = deadline;
     g->ports[e->port].armed = true;
-    const uint64_t now_abs = commpage::absolute_time();
-    const uint64_t now_mono = mono_now_ns();
     const uint64_t want_ns = deadline > now_abs ? abs_to_ns(deadline - now_abs) : 0;
     const uint64_t want_mono = saturating_add(now_mono, want_ns);
     if (!g_timer_started || deadline < g_timer_next_deadline ||
