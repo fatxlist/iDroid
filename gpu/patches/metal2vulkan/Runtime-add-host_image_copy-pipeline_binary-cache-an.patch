@@ -17,8 +17,8 @@ Signed-off-by: basic049 <198170029+basic049@users.noreply.github.com>
  .../src/pipeline_binary.rs                    | 564 ++++++++++++++++++
  crates/metal2vulkan-runtime/src/render.rs     |  22 +-
  .../metal2vulkan-runtime/src/tests/floor.rs   |  19 +-
- crates/metal2vulkan-runtime/src/texture.rs    | 111 ++++
- 12 files changed, 1218 insertions(+), 37 deletions(-)
+ crates/metal2vulkan-runtime/src/texture.rs    | 110 ++++
+ 12 files changed, 1217 insertions(+), 37 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/host_copy.rs
  create mode 100644 crates/metal2vulkan-runtime/src/pipeline_binary.rs
 
@@ -1454,7 +1454,7 @@ index fc856d6caf4d99531f45c864b51898088eff9f4b..4c40edc2553489ed17a964588d992682
          }
          if capabilities.raster_order {
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index b26ae742d60f7ce11f6398fb7630aba019c96c0c..b67d4a2a19348172c42bc65fe522cc4127ecccf6 100644
+index b26ae742d60f7ce11f6398fb7630aba019c96c0c..da466a23da9cf383828f8aa1898fff3d519c5094 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
 @@ -751,6 +751,10 @@ pub(crate) struct Image {
@@ -1505,7 +1505,7 @@ index b26ae742d60f7ce11f6398fb7630aba019c96c0c..b67d4a2a19348172c42bc65fe522cc41
          released: Mutex::new(None),
          zero: zeroed.then(|| Zero::of(plan, d.mipmap_level_count, shape)),
          imported: None,
-@@ -5761,6 +5774,21 @@ enum Bind {
+@@ -5761,6 +5774,20 @@ enum Bind {
      },
  }
  
@@ -1514,7 +1514,6 @@ index b26ae742d60f7ce11f6398fb7630aba019c96c0c..b67d4a2a19348172c42bc65fe522cc41
 +        && core.host_copy_support.identical_memory_type
 +        && plan.samples == vk::SampleCountFlags::TYPE_1
 +        && plan.aspects == vk::ImageAspectFlags::COLOR
-+        && plan.second_plane.is_none()
 +        && !plan
 +            .image_usage()
 +            .intersects(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::STORAGE)
@@ -1527,7 +1526,7 @@ index b26ae742d60f7ce11f6398fb7630aba019c96c0c..b67d4a2a19348172c42bc65fe522cc41
  /// The image of a texture of `d`, of `shape`, as `plan` makes it.
  fn image_info<'a, 'b: 'a>(
      d: &TextureDescriptor,
-@@ -5909,6 +5937,9 @@ impl Made {
+@@ -5909,6 +5936,9 @@ impl Made {
                  dma_buf: Some(_), ..
              } => explicit_info(info, plan, &planes, &mut external, &mut explicit),
              Bind::InPlace { handle, .. } => linear_info(info, plan, handle, &mut external),
@@ -1537,7 +1536,7 @@ index b26ae742d60f7ce11f6398fb7630aba019c96c0c..b67d4a2a19348172c42bc65fe522cc41
              Bind::Pooled | Bind::Heap { .. } => info,
          };
          let started = crate::host_time();
-@@ -7692,6 +7723,84 @@ impl Texture {
+@@ -7692,6 +7722,84 @@ impl Texture {
              return named.buffer.did_modify_range(start, span);
          }
          let core = &inner.core;
@@ -1563,7 +1562,7 @@ index b26ae742d60f7ce11f6398fb7630aba019c96c0c..b67d4a2a19348172c42bc65fe522cc41
 +                && inner.descriptor.array_length == 1
 +                && !matches!(
 +                    inner.descriptor.texture_type,
-+                    TextureType::TypeCube | TextureType::TypeCubeArray
++                    TextureType::Cube | TextureType::CubeArray
 +                )
 +                && inner.writes_whole(&copy.placed, copy.unit.aspect)
 +                && !image.homed.swap(true, Ordering::AcqRel)
@@ -1622,7 +1621,7 @@ index b26ae742d60f7ce11f6398fb7630aba019c96c0c..b67d4a2a19348172c42bc65fe522cc41
          for (index, (start, band)) in copy.bands().enumerate() {
              let stage = core.work.stage(core, band.len(), false)?;
              let host = stage.host.get().as_ptr();
-@@ -10661,6 +10770,8 @@ impl Device {
+@@ -10661,6 +10769,8 @@ impl Device {
              // A Direct3D 11 plane owes no move: each acquire takes it from the general layout
              // (`Image::handed`). An exported one's is its making's (`Image::making_move`).
              homed: AtomicBool::new(general),
