@@ -51,6 +51,7 @@ EXPECTED_HOST_ORDER = [
     "plainformtest",
     "panelreadtest",
     "regiontest",
+    "acmtest",
     "commpagetest",
     "aiotest",
     "shareabletest",
