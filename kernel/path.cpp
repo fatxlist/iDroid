@@ -18,14 +18,32 @@
 #include <unistd.h>
 
 #include "darwin.h"
+#include "fileport.h"
 #include "log.h"
 
 namespace idroid::path {
 namespace {
 
+struct OpenHow {
+  uint64_t flags;
+  uint64_t mode;
+  uint64_t resolve;
+};
+constexpr uint64_t kResolveNoSymlinks = 0x04;
+constexpr uint64_t kResolveInRoot = 0x10;
+#if defined(SYS_openat2)
+constexpr long kSysOpenat2 = SYS_openat2;
+#elif defined(__aarch64__)
+constexpr long kSysOpenat2 = 437;
+#else
+constexpr long kSysOpenat2 = -1;
+#endif
+
 char g_root[kMax];
 char g_shm[kMax + 32];
 size_t g_root_len;
+int g_root_fd = -1;
+std::atomic<bool> g_openat2_ok{kSysOpenat2 >= 0};
 char g_cwd[kMax] = "/";
 // A thread's own working directory (__pthread_chdir, __pthread_fchdir), or empty: the
 // process's. Relative paths the thread names are taken from it while it has one.
@@ -135,9 +153,40 @@ void sys_cache_insert(const char* key, size_t klen, uint64_t h, uint8_t kind,
   slot.busy.clear(std::memory_order_release);
 }
 
+bool is_clean_non_dev_abs(const char* p, size_t len) {
+  if (len <= 1 || p[0] != '/' || p[len - 1] == '/') return false;
+  if ((len == 4 && memcmp(p, "/dev", 4) == 0) || (len >= 5 && memcmp(p, "/dev/", 5) == 0)) return false;
+  if (has_nofollow_prefix(p)) return false;
+  for (size_t i = 0; i < len; ++i) {
+    if (p[i] != '/') continue;
+    if (i + 1 < len && p[i + 1] == '/') return false;
+    if (i + 1 < len && p[i + 1] == '.') {
+      if (i + 2 == len || p[i + 2] == '/') return false;
+      if (i + 2 < len && p[i + 2] == '.' && (i + 3 == len || p[i + 3] == '/')) return false;
+    }
+  }
+  return true;
+}
+
+long do_openat2(int dirfd, const char* rel, uint64_t flags, uint64_t resolve) {
+  if (dirfd < 0 || !g_openat2_ok.load(std::memory_order_relaxed)) {
+    errno = ENOSYS;
+    return -1;
+  }
+  OpenHow how{flags, 0, resolve};
+  long r = syscall(kSysOpenat2, dirfd, rel, &how, sizeof how);
+  if (r < 0 && (errno == ENOSYS || errno == EPERM || errno == EINVAL))
+    g_openat2_ok.store(false, std::memory_order_relaxed);
+  return r;
+}
+
 }  // namespace
 
 void set_root(const char* r_in) {
+  if (g_root_fd >= 0) {
+    close(g_root_fd);
+    g_root_fd = -1;
+  }
   // Absolute: host paths read back from /proc/self/fd are matched against it.
   char abs[kMax];
   const char* r = realpath(r_in, abs) ? abs : r_in;
@@ -147,10 +196,32 @@ void set_root(const char* r_in) {
   g_root[g_root_len] = 0;
   if (!g_shm[0]) snprintf(g_shm, sizeof g_shm, "%s/../.ikernel-shm", g_root);
   for (SysCacheSlot& slot : g_sys_cache) slot.valid = false;
+  int fd = open(g_root, O_PATH | O_DIRECTORY | O_CLOEXEC);
+  if (fd >= 0) {
+    int high = fcntl(fd, F_DUPFD_CLOEXEC, fileport::kPrivate);
+    close(fd);
+    g_root_fd = high;
+  }
 }
 
 const char* root() { return g_root; }
 size_t root_len() { return g_root_len; }
+bool is_internal_fd(int fd) { return fd >= 0 && fd == g_root_fd; }
+
+int open_readonly_fast(const char* guest, int linux_flags, int* darwin_err_out) {
+  if (!guest || g_root_fd < 0 || !g_openat2_ok.load(std::memory_order_relaxed)) return -1;
+  size_t plen = strlen(guest);
+  if (plen >= kMax || !is_clean_non_dev_abs(guest, plen)) return -1;
+  if (g_root_len + plen + 1 > kMax) return -1;
+  long fd = do_openat2(g_root_fd, guest + 1, static_cast<uint64_t>(linux_flags),
+                       kResolveInRoot | kResolveNoSymlinks);
+  if (fd >= 0) return static_cast<int>(fd);
+  if (errno == ENOENT && darwin_err_out) {
+    *darwin_err_out = darwin::ENOENT_;
+    return -2;
+  }
+  return -1;
+}
 
 void set_shm_parent(const char* dir) {
   char abs[kMax];
@@ -190,6 +261,27 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   size_t plen = strlen(guest);
   if (plen >= kMax) return darwin::ENAMETOOLONG_;
   if (plen == 0) return darwin::ENOENT_;
+  if (g_root_fd >= 0 && g_openat2_ok.load(std::memory_order_relaxed) && !no_link_anywhere &&
+      is_clean_non_dev_abs(guest, plen)) {
+    long fd = do_openat2(g_root_fd, guest + 1,
+                         static_cast<uint64_t>(O_PATH | O_CLOEXEC | (follow_last ? 0 : O_NOFOLLOW)),
+                         kResolveInRoot | kResolveNoSymlinks);
+    if (fd >= 0) {
+      if (st_out && have_st && fstatat(static_cast<int>(fd), "", st_out, AT_EMPTY_PATH) == 0)
+        *have_st = true;
+      close(static_cast<int>(fd));
+      if (guest_out) memcpy(guest_out, guest, plen + 1);
+      if (!to_host(guest, host_out)) return darwin::ENAMETOOLONG_;
+      ILOG(kPath, "path %s -> %s", guest, host_out);
+      return 0;
+    }
+    if (errno == ENOENT) {
+      if (guest_out) memcpy(guest_out, guest, plen + 1);
+      if (!to_host(guest, host_out)) return darwin::ENAMETOOLONG_;
+      ILOG(kPath, "path %s -> %s", guest, host_out);
+      return 0;
+    }
+  }
   memcpy(pending, guest, plen + 1);
   // "/.nofollow/" (XNU vfs_lookup.c lookup_check_for_resolve_prefix) strips the prefix
   // and sets CN_NOFOLLOW_ANY: any symlink encountered during traversal fails with ELOOP

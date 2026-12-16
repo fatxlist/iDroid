@@ -46,6 +46,9 @@ extern "C" __attribute__((visibility("hidden"))) uint8_t g_need_reap_children = 
 // Read by the clock fast path in entry.S as one byte, like g_need_reap_children.
 extern "C" __attribute__((visibility("hidden"))) std::atomic<bool> g_sigchld_autoreap{false};
 static_assert(sizeof(std::atomic<bool>) == 1 && std::atomic<bool>::is_always_lock_free);
+extern "C" __attribute__((visibility("hidden"))) uint32_t g_fast_self_pid = 0;
+extern "C" __attribute__((visibility("hidden"))) const int32_t* g_fast_ppid_ptr = nullptr;
+extern "C" __attribute__((visibility("hidden"))) uint8_t g_fast_trap_disabled = 0;
 
 namespace idroid {
 namespace d = darwin;
@@ -1441,6 +1444,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
 
 void probe_add(uint64_t addr, int hits, int reg, int64_t off, int64_t off2) {
   if (g_nprobes < 64) g_probes[g_nprobes++] = {addr, 0, 0, hits, false, false, reg, off, off2};
+  fast_trap_sync();
 }
 
 bool g_probes_on = false;
@@ -1490,8 +1494,17 @@ void probes_enable(bool on) {
               avc::active.create_session ? 1 : 32);
     probes_arm();
   }
+  fast_trap_sync();
 }
 bool probes_configured() { return g_nprobes > 0 || g_npokes > 0; }
+void fast_trap_sync() {
+  g_fast_trap_disabled =
+      (log_on(Log::kTrap) || log_on(Log::kEnter) || probes_configured()) ? 1 : 0;
+}
+void fast_pid_set(int32_t pid, const int32_t* ppid_ptr) {
+  __atomic_store_n(&g_fast_self_pid, pid > 0 ? static_cast<uint32_t>(pid) : 0u, __ATOMIC_RELAXED);
+  __atomic_store_n(&g_fast_ppid_ptr, ppid_ptr, __ATOMIC_RELEASE);
+}
 void probe_tick() {
   if (g_probes_on && (g_nprobes || g_npokes) && g_probe_traps.fetch_add(1) == g_probe_after) probes_arm();
 }

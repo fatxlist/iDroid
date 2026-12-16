@@ -17,6 +17,7 @@
 
 #define TH_MAGIC    0
 #define TH_X18      8
+#define TH_HOST_TID 40
 #define TH_TPIDR    48
 #define TH_TMP15        64
 #define TH_TMP16        72
@@ -90,7 +91,78 @@ idroid_fast_svc_entry:
     cbz  w15, .Lfast_time
     add  w15, w16, #4
     cbz  w15, .Lfast_time
+    add  w15, w16, #28
+    cbz  w15, .Lfast_simple
+    add  w15, w16, #29
+    cbz  w15, .Lfast_simple
+    sub  w15, w16, #20
+    cbz  w15, .Lfast_simple
+    sub  w15, w16, #39
+    cbz  w15, .Lfast_simple
+    sub  w15, w16, #372
+    cbz  w15, .Lfast_simple
     b    .Lfast_svc_slow
+
+.Lfast_simple:
+    adrp x15, g_fast_trap_disabled
+    ldrb w15, [x15, :lo12:g_fast_trap_disabled]
+    cbnz w15, .Lfast_svc_slow
+    ldr  w15, [x17, #TH_SUSPEND]
+    cbnz w15, .Lfast_svc_slow
+    adrp x15, g_need_reap_children
+    ldrb w15, [x15, :lo12:g_need_reap_children]
+    cbnz w15, .Lfast_svc_slow
+    adrp x15, g_sigchld_autoreap
+    ldrb w15, [x15, :lo12:g_sigchld_autoreap]
+    cbnz w15, .Lfast_svc_slow
+    ldr  w15, [x17, #TH_PENDING_SIGS]
+    adrp x16, g_pending_guest_sigs
+    ldr  w16, [x16, :lo12:g_pending_guest_sigs]
+    orr  w15, w15, w16
+    cbz  w15, .Lfast_simple_no_sig
+    ldr  w16, [x17, #TH_SIGMASK]
+    bic  w15, w15, w16
+    cbnz w15, .Lfast_svc_slow
+.Lfast_simple_no_sig:
+    ldr  w16, [x17, #TH_TMP16]
+    add  w15, w16, #28
+    cbnz w15, 1f
+    mov  w0, #0x103                     // M_task_self_trap -> ipc::kTaskName
+    b    .Lfast_ret_mach
+1:  add  w15, w16, #29
+    cbnz w15, 2f
+    mov  w0, #0x203                     // M_host_self_trap -> ipc::kHostName
+    b    .Lfast_ret_mach
+2:  sub  w15, w16, #20
+    cbnz w15, 3f
+    adrp x15, g_fast_self_pid
+    ldr  w15, [x15, :lo12:g_fast_self_pid]
+    cbz  w15, .Lfast_svc_slow
+    mov  w0, w15                        // B_getpid
+    b    .Lfast_ret_bsd
+3:  sub  w15, w16, #39
+    cbnz w15, 4f
+    adrp x15, g_fast_ppid_ptr
+    ldr  x15, [x15, :lo12:g_fast_ppid_ptr]
+    cbz  x15, .Lfast_svc_slow
+    ldr  w15, [x15]
+    cbz  w15, .Lfast_svc_slow
+    tbnz w15, #31, .Lfast_svc_slow
+    mov  w0, w15                        // B_getppid
+    b    .Lfast_ret_bsd
+4:  ldr  w15, [x17, #TH_HOST_TID]       // B_thread_selfid
+    cbz  w15, .Lfast_svc_slow
+    tbnz w15, #31, .Lfast_svc_slow
+    mov  w0, w15
+.Lfast_ret_bsd:
+    mrs  x15, nzcv
+    bic  x15, x15, #(1 << 29)           // clear Carry (success)
+    msr  nzcv, x15
+.Lfast_ret_mach:
+    ldr  x15, [x17, #TH_TMP15]
+    ldr  x16, [x17, #TH_TMP16]
+    ldr  x17, [x17, #TH_FAST_MC + MC_PC]
+    br   x17
 
 .Lfast_time:
     // Bail to the slow path (preserving guest x0 and NZCV) if thread suspend, child

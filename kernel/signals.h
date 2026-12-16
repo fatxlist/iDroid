@@ -60,6 +60,7 @@ struct ThreadHost {
   uint32_t fast_fpcr;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
+static_assert(__builtin_offsetof(ThreadHost, host_tid) == 40);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
 static_assert(__builtin_offsetof(ThreadHost, tmp_x15) == 64);
 static_assert(__builtin_offsetof(ThreadHost, tmp_x16) == 72);
@@ -154,6 +155,8 @@ bool probes_configured();
 extern uint32_t g_probe_after;
 void probe_tick();  // every trap: arms the probes at the program's 2000th
 void install_seccomp();
+void fast_trap_sync();
+void fast_pid_set(int32_t pid, const int32_t* ppid_ptr);
 
 }  // namespace idroid
 

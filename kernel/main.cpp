@@ -189,6 +189,7 @@ int main(int argc, char** argv) {
     else usage();
   }
   if (!root || i >= argc) usage();
+  fast_trap_sync();
   envs[nenv] = nullptr;
   const char* program = argv[i];
   snprintf(g_exe_path, sizeof g_exe_path, "%s", program);

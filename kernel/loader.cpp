@@ -403,26 +403,39 @@ bool is_safe_svc_next(uint32_t next) {
          (next & 0xFF00001Fu) == 0x54000002u;        // b.hs
 }
 
-// Finds a free guest range of `len` bytes in the shared region within ARM64 `b` range
-// (±120 MiB) of every address in [lo, hi).
-uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len) {
+// Finds a free guest range of `len` bytes in [min_base, max_end) within ARM64 `b` range
+// (±120 MiB) of every address in [lo, hi), avoiding the main stack reservation.
+uint64_t alloc_trampoline_near_range(uint64_t lo, uint64_t hi, uint64_t len,
+                                     uint64_t min_base, uint64_t max_end) {
   constexpr uint64_t kMaxSpan = 0x07800000ull;  // 120 MiB (< 128 MiB B limit)
+  constexpr uint64_t kMainStackGuard = 0x170000000ull - (8 << 20) - vm::kPage;
+  constexpr uint64_t kMainStackTop = 0x170000000ull;
+  auto free_safe = [&](uint64_t a) {
+    if (a < kMainStackTop && a + len > kMainStackGuard) return false;
+    return vm::is_free(a, len);
+  };
   uint64_t up_start = vm::round_up(hi);
   uint64_t up_end = lo + kMaxSpan;
-  if (up_start < vm::kSharedRegionBase) up_start = vm::kSharedRegionBase;
-  for (uint64_t a = up_start; a + len <= up_end && a + len <= vm::kNestingStart; a += vm::kPage) {
-    if (vm::is_free(a, len)) return a;
+  if (up_end > max_end) up_end = max_end;
+  if (up_start < min_base) up_start = min_base;
+  for (uint64_t a = up_start; a + len <= up_end; a += vm::kPage) {
+    if (free_safe(a)) return a;
   }
-  uint64_t dn_end = hi > kMaxSpan ? hi - kMaxSpan : vm::kSharedRegionBase;
-  if (dn_end < vm::kSharedRegionBase) dn_end = vm::kSharedRegionBase;
+  uint64_t dn_end = hi > kMaxSpan ? hi - kMaxSpan : min_base;
+  if (dn_end < min_base) dn_end = min_base;
   uint64_t dn_start = vm::round_down(lo);
+  if (dn_start > max_end) dn_start = max_end;
   if (dn_start >= len + dn_end) {
     for (uint64_t a = dn_start - len; a >= dn_end; a -= vm::kPage) {
-      if (vm::is_free(a, len)) return a;
+      if (free_safe(a)) return a;
       if (a < dn_end + vm::kPage) break;
     }
   }
   return 0;
+}
+
+uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len) {
+  return alloc_trampoline_near_range(lo, hi, len, vm::kSharedRegionBase, vm::kNestingStart);
 }
 
 // Builds a userspace fast-svc trampoline page at `tramp` (size `tramp_len`) for `sites`.
@@ -1081,6 +1094,35 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
                 ILOG(kLoad, "fast-svc: patched %zu svc sites in dyld @%#llx", sites.size(),
                      (unsigned long long)dyld_tramp);
                 dyld_tramp = 0;  // consumed
+              }
+            } else if (filetype == 2 && !probes_configured()) {
+              auto* w = reinterpret_cast<uint32_t*>(vmaddr);
+              uint64_t nw = filesize / 4;
+              std::vector<uint64_t> sites;
+              for (uint64_t k = 0; k + 1 < nw; ++k) {
+                if (w[k] != kSvcInsn || !is_safe_svc_next(w[k + 1])) continue;
+                uint32_t prev = k > 0 ? w[k - 1] : 0;
+                bool skip_fast = (prev == 0xD2801710u || prev == 0x52801710u ||
+                                  prev == 0xD2800010u || prev == 0x52800010u);
+                if (!skip_fast) sites.push_back(vmaddr + k * 4);
+              }
+              if (!sites.empty() && sites.size() <= 65535) {
+                uint64_t tramp_len = vm::round_up(0x20 + sites.size() * 24);
+                uint64_t ceiling = g_cache.base ? g_cache.base : vm::guest_hi();
+                uint64_t tramp = alloc_trampoline_near_range(sites.front(), sites.back() + 4,
+                                                             tramp_len, vm::kGuestLo, ceiling);
+                if (tramp && emit_svc_trampoline(tramp, tramp_len, sites)) {
+                  for (size_t k = 0; k < sites.size(); ++k) {
+                    uint32_t b_insn = 0;
+                    if (encode_b(sites[k], tramp + 0x20 + k * 16, &b_insn)) {
+                      *reinterpret_cast<uint32_t*>(sites[k]) = b_insn;
+                    }
+                  }
+                  __builtin___clear_cache(reinterpret_cast<char*>(vmaddr),
+                                          reinterpret_cast<char*>(vmaddr + filesize));
+                  ILOG(kLoad, "fast-svc: patched %zu svc sites in exe @%#llx", sites.size(),
+                       (unsigned long long)tramp);
+                }
               }
             }
           }

@@ -21,6 +21,10 @@ inline bool has_nofollow_prefix(const char* guest) {
 void set_root(const char* host_root);
 const char* root();
 size_t root_len();
+bool is_internal_fd(int fd);
+// Fast 1-syscall read-only open via openat2(RESOLVE_IN_ROOT | RESOLVE_NO_SYMLINKS).
+// Returns >=0 fd on success, -2 with *darwin_err_out set on proven ENOENT, or -1 to fall back.
+int open_readonly_fast(const char* guest, int linux_flags, int* darwin_err_out);
 // The host directory of this boot's shared memory files (POSIX shared memory and
 // semaphores, IOSurfaces, memory entries): .ikernel-shm beside the root, where the guest
 // cannot list or clean it. A boot empties it. set_shm_parent puts it in another directory

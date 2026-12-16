@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -387,6 +389,48 @@ int main() {
                           "/System/Volumes/Data", "/System/Volumes", "/System"}) {
       at(d, p);
       rmdir(p);
+    }
+  }
+
+  // Fast-path open_readonly_fast checks (raise RLIMIT_NOFILE so g_root_fd >= kPrivate).
+  {
+    struct rlimit rl{};
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur <= 2048 && rl.rlim_max > 2048) {
+      rl.rlim_cur = rl.rlim_max;
+      setrlimit(RLIMIT_NOFILE, &rl);
+    }
+    path::set_root(root);
+    int derr = 0;
+    int fd = path::open_readonly_fast("/dir/file", O_RDONLY | O_CLOEXEC, &derr);
+    if (fd < 0) {
+      fprintf(stderr, "FAIL open_readonly_fast(/dir/file) -> %d (derr=%d)\n", fd, derr);
+      ++failures;
+    } else {
+      char buf[16] = {};
+      ssize_t nr = read(fd, buf, sizeof buf);
+      if (nr < 0 || path::is_internal_fd(fd)) {
+        fprintf(stderr, "FAIL open_readonly_fast read/internal check\n");
+        ++failures;
+      } else {
+        printf("ok open_readonly_fast existing file\n");
+      }
+      close(fd);
+    }
+    derr = 0;
+    if (path::open_readonly_fast("/dir/no-such-file", O_RDONLY | O_CLOEXEC, &derr) != -2 ||
+        derr != darwin::ENOENT_) {
+      fprintf(stderr, "FAIL open_readonly_fast missing file (derr=%d)\n", derr);
+      ++failures;
+    } else {
+      printf("ok open_readonly_fast missing file\n");
+    }
+    if (path::open_readonly_fast("/link/file", O_RDONLY | O_CLOEXEC, &derr) != -1 ||
+        path::open_readonly_fast("/dev/null", O_RDONLY | O_CLOEXEC, &derr) != -1 ||
+        path::open_readonly_fast("/.nofollow/dir/file", O_RDONLY | O_CLOEXEC, &derr) != -1) {
+      fprintf(stderr, "FAIL open_readonly_fast fallback cases\n");
+      ++failures;
+    } else {
+      printf("ok open_readonly_fast fallback cases\n");
     }
   }
 
