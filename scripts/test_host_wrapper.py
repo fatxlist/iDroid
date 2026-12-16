@@ -41,6 +41,7 @@ EXPECTED_HOST_ORDER = [
     "gpulocktest",
     "peerwatchtest",
     "keventidletest",
+    "keventdeletetest",
     "keventservicetest",
     "vulkanadapttest",
     "gpuperftest",
