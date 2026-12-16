@@ -282,27 +282,6 @@ class GpuPerf {
       if (live.count(it->first)) ++it; else it = boosted_.erase(it);
   }
 
-  // Places one thread of this process now, outside the scan's 500 ms interval: the host's own
-  // threads are placed at the moment it starts them, since a thread it accepts is a frame
-  // thread (`gpu-client-3`) that the next QueueCreate scan may not come for a while, or at all.
-  // A thread already placed is not asked again. False when it is no frame thread or was refused.
-  bool place_thread(int32_t tid, const char* comm) {
-    std::lock_guard<std::mutex> hold(lock_);
-    plan_locked();
-    std::string name = comm ? comm : "";
-    // Linux truncates a thread's comm to 15 bytes. Truncate here too, so the name stored in
-    // boosted_ is the one /proc/self/task reports and the next scan recognises the thread.
-    if (name.size() > 15) name.resize(15);
-    return place_one_locked(Thread{tid, name});
-  }
-
-  // A thread this host started and has now finished: its record goes, so a TID Linux reuses for
-  // another thread is not taken for the one already placed.
-  void forget_thread(int32_t tid) {
-    std::lock_guard<std::mutex> hold(lock_);
-    boosted_.erase(tid);
-  }
-
   // Whether `comm` is a thread whose work is a frame's: listed by name, because Linux truncates a
   // thread's comm to 15 bytes, and the background compile pool shares the window thread's prefix.
   static bool is_frame_thread(const std::string& comm) {
