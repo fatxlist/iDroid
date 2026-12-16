@@ -511,23 +511,50 @@ class Host {
     SwapTimes swaps;
     Client* client = nullptr;
     auto peer = peers_.add(fd);
+    std::shared_ptr<ShmMapping> shm;
+    uint32_t shm_seq = 0;
     std::vector<uint8_t> packet(sizeof(gpulink::Request) + gpulink::kStructMax);
     std::vector<uint8_t> struct_out;
     for (;;) {
-      ssize_t n;
-      do n = recv(fd, packet.data(), packet.size(), 0);
-      while (n < 0 && errno == EINTR);
-      if (n <= 0) break;
+      uint32_t next_seq = 0;
+      const bool via_shm = (shm != nullptr);
       gpulink::Request rq;
-      if (static_cast<size_t>(n) < sizeof rq) break;
-      memcpy(&rq, packet.data(), sizeof rq);
-      if (rq.magic != gpulink::kMagic || rq.scalars_in > gpulink::kScalars ||
-          rq.scalars_out > gpulink::kScalars ||
-          sizeof rq + rq.struct_in_size != static_cast<size_t>(n))
-        break;
+      if (via_shm) {
+        const uint32_t poll_ms =
+            (peer && !peer->fallback.load(std::memory_order_acquire)) ? 0u : 200u;
+        const bool ok = gpulink::shm_host_wait(
+            shm->ch, shm_seq, poll_ms,
+            [&] {
+              if (peer && !peer->fallback.load(std::memory_order_acquire))
+                return peer->gone.load(std::memory_order_acquire);
+              return peer_gone(fd);
+            },
+            &next_seq);
+        if (!ok) break;
+        rq = shm->ch->req;
+        if (rq.magic != gpulink::kMagic || rq.scalars_in > gpulink::kScalars ||
+            rq.scalars_out > gpulink::kScalars || rq.struct_in_size > gpulink::kStructMax) {
+          gpulink::shm_close(shm->ch);
+          break;
+        }
+        if (rq.struct_in_size) memcpy(packet.data() + sizeof rq, shm->ch->in_buf, rq.struct_in_size);
+      } else {
+        ssize_t n;
+        do n = recv(fd, packet.data(), packet.size(), 0);
+        while (n < 0 && errno == EINTR);
+        if (n <= 0) break;
+        if (static_cast<size_t>(n) < sizeof rq) break;
+        memcpy(&rq, packet.data(), sizeof rq);
+        if (rq.magic != gpulink::kMagic || rq.scalars_in > gpulink::kScalars ||
+            rq.scalars_out > gpulink::kScalars ||
+            sizeof rq + rq.struct_in_size != static_cast<size_t>(n))
+          break;
+      }
       gpulink::Reply rp = {};
       struct_out.clear();
       int pass_fd = -1;
+      bool close_pass_fd = false;
+      std::shared_ptr<ShmMapping> new_shm;
       switch (rq.op) {
         case gpulink::kHello: {
           Record r = {};
@@ -548,6 +575,10 @@ class Host {
         case gpulink::kOpen:
           if (client) {
             rp.result = kIOReturnBadArgument;
+            break;
+          }
+          if (via_shm) {
+            rp.result = kIOReturnUnsupported;
             break;
           }
           client = new_client(fd);
@@ -647,7 +678,7 @@ class Host {
           break;
         }
         case gpulink::kSurfaceRam:
-          if (!surfaces_in_place_) {
+          if (!surfaces_in_place_ || via_shm) {
             rp.result = kIOReturnUnsupported;
             break;
           }
@@ -677,16 +708,63 @@ class Host {
             VERBOSE("client %llu: op %u selector %#x -> %#x", (unsigned long long)client->id, rq.op,
                     rq.selector, rp.result);
           break;
+        case gpulink::kShmChannel: {
+          if (via_shm) {
+            rp.result = kIOReturnUnsupported;
+            break;
+          }
+          const int sfd = static_cast<int>(syscall(SYS_memfd_create, "idroid-gpulink", MFD_CLOEXEC));
+          void* mapped = MAP_FAILED;
+          if (sfd >= 0 && ftruncate(sfd, static_cast<off_t>(sizeof(gpulink::ShmChannel))) == 0)
+            mapped = mmap(nullptr, sizeof(gpulink::ShmChannel), PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+          if (mapped == MAP_FAILED) {
+            if (sfd >= 0) close(sfd);
+            rp.result = kIOReturnNoMemory;
+            break;
+          }
+          new_shm = std::make_shared<ShmMapping>();
+          new_shm->ch = static_cast<gpulink::ShmChannel*>(mapped);
+          gpulink::shm_init(new_shm->ch);
+          rp.scalars_out = 1;
+          rp.out[0] = sizeof(gpulink::ShmChannel);
+          pass_fd = sfd;
+          close_pass_fd = true;
+          break;
+        }
         default:
           rp.result = kIOReturnUnsupported;
       }
       rp.struct_out_size = static_cast<uint32_t>(struct_out.size());
-      if (!send_packet(fd, rp, struct_out, pass_fd)) break;
+      if (via_shm) {
+        if (struct_out.size() > gpulink::kStructMax) {
+          gpulink::shm_close(shm->ch);
+          break;
+        }
+        if (!gpulink::shm_host_reply(shm->ch, shm_seq, next_seq, rp, struct_out.data(),
+                                     rp.struct_out_size))
+          break;
+        shm_seq = next_seq;
+      } else {
+        const bool sent = send_packet(fd, rp, struct_out, pass_fd);
+        if (close_pass_fd && pass_fd >= 0) close(pass_fd);
+        if (!sent) break;
+        if (new_shm) {
+          if (peer) {
+            std::lock_guard<std::mutex> hold(lock_);
+            conn_shm_[peer->id] = new_shm;
+            if (peer->gone.load(std::memory_order_acquire)) gpulink::shm_close(new_shm->ch);
+          }
+          shm = std::move(new_shm);
+          shm_seq = 0;
+        }
+      }
     }
+    if (shm) gpulink::shm_close(shm->ch);
     if (peer) {
       {
         std::lock_guard<std::mutex> hold(lock_);
         conn_clients_.erase(peer->id);
+        conn_shm_.erase(peer->id);
       }
       peers_.remove(peer->id, fd);
     }
@@ -3658,16 +3736,26 @@ class Host {
   uint32_t reclaiming_ = 0;  // detached blocks currently being zeroed off blocks_lock_
   std::map<uint64_t, uint64_t> free_;  // region offset -> bytes, no two adjacent
 
+  struct ShmMapping {
+    gpulink::ShmChannel* ch = nullptr;
+    ~ShmMapping() {
+      if (ch) munmap(ch, sizeof(gpulink::ShmChannel));
+    }
+  };
+
   void on_peer_gone(uint64_t watch_id) {
     std::lock_guard<std::mutex> hold(lock_);
     auto it = conn_clients_.find(watch_id);
     if (it != conn_clients_.end()) it->second->wakes_changed.notify_all();
+    auto shm_it = conn_shm_.find(watch_id);
+    if (shm_it != conn_shm_.end() && shm_it->second->ch) gpulink::shm_close(shm_it->second->ch);
     deferred_changed_.notify_all();
     events_changed_.notify_all();
   }
 
   std::mutex lock_;  // all below, and every Client
   std::unordered_map<uint64_t, Client*> conn_clients_;  // peer watch id -> attached client
+  std::unordered_map<uint64_t, std::shared_ptr<ShmMapping>> conn_shm_;
   std::condition_variable queues_changed_;   // Queue completion / teardown (surface_lock)
   std::condition_variable events_changed_;   // events_ (display_wait)
   std::condition_variable deferred_changed_;

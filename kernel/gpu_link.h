@@ -10,7 +10,14 @@
 // (kOpen), the others join it (kAttach). The client lives until one of its connections ends,
 // which is the process's close of it, or its death.
 #pragma once
+#include <atomic>
+#include <climits>
 #include <cstdint>
+#include <cstring>
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
 
 namespace idroid::gpulink {
 
@@ -109,6 +116,12 @@ enum Op : uint32_t {
   // (gpu/host/frame_hint.hpp). kIOReturnBadArgument where the thread is not the caller's. Of no
   // client.
   kFrameThread = 17,
+
+  // Upgrade this SOCK_SEQPACKET connection to a shared-memory futex channel (ShmChannel):
+  // out[0] = sizeof(ShmChannel), with the memfd passed via SCM_RIGHTS. After a successful
+  // reply, all subsequent requests on this connection run lock-free over the shared mapping.
+  // Returns kIOReturnUnsupported on older hosts.
+  kShmChannel = 18,
 };
 inline constexpr uint32_t kShownMax = 5;
 
@@ -157,5 +170,141 @@ struct Reply {
   uint64_t map_size;
   uint64_t out[kScalars];
 };
+
+inline constexpr uint32_t kShmMagic = 0x4d485347u;  // "GSHM"
+inline constexpr uint32_t kShmVersion = 1u;
+inline constexpr uint32_t kShmClosedBit = 1u << 31;
+inline constexpr uint32_t kShmSeqMask = 0x7fffffffu;
+
+struct ShmChannel {
+  alignas(64) uint32_t magic;
+  uint32_t version;
+  alignas(64) std::atomic<uint32_t> req_seq;
+  std::atomic<uint32_t> host_waiting;
+  alignas(64) std::atomic<uint32_t> rep_seq;
+  std::atomic<uint32_t> client_waiting;
+  alignas(64) Request req;
+  Reply rep;
+  uint8_t in_buf[kStructMax];
+  uint8_t out_buf[kStructMax];
+};
+static_assert(std::atomic<uint32_t>::is_always_lock_free);
+
+inline void shm_cpu_relax() {
+#if defined(__aarch64__)
+  asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__)
+  asm volatile("pause" ::: "memory");
+#endif
+}
+
+inline void shm_futex_wait(std::atomic<uint32_t>* addr, uint32_t expected, uint32_t timeout_ms) {
+  timespec ts{};
+  if (timeout_ms > 0) {
+    ts.tv_sec = static_cast<time_t>(timeout_ms / 1000);
+    ts.tv_nsec = static_cast<long>(timeout_ms % 1000) * 1000000L;
+  }
+  syscall(SYS_futex, addr, FUTEX_WAIT, expected, timeout_ms ? &ts : nullptr, nullptr, 0);
+}
+
+inline void shm_futex_wake(std::atomic<uint32_t>* addr, int count) {
+  syscall(SYS_futex, addr, FUTEX_WAKE, count, nullptr, nullptr, 0);
+}
+
+inline void shm_init(ShmChannel* ch) {
+  memset(ch, 0, sizeof *ch);
+  ch->magic = kShmMagic;
+  ch->version = kShmVersion;
+  std::atomic_thread_fence(std::memory_order_release);
+}
+
+inline void shm_close(ShmChannel* ch) {
+  ch->req_seq.fetch_or(kShmClosedBit, std::memory_order_seq_cst);
+  shm_futex_wake(&ch->req_seq, INT_MAX);
+  ch->rep_seq.fetch_or(kShmClosedBit, std::memory_order_seq_cst);
+  shm_futex_wake(&ch->rep_seq, INT_MAX);
+}
+
+inline uint32_t shm_next_seq(uint32_t seq) {
+  uint32_t n = (seq + 1) & kShmSeqMask;
+  return n ? n : 1u;
+}
+
+template <class OnBytes>
+inline bool shm_client_exchange(ShmChannel* ch, uint32_t& seq, const Request& rq, const void* struct_in,
+                                Reply& rp, OnBytes on_bytes) {
+  if (rq.struct_in_size > kStructMax) return false;
+  ch->req = rq;
+  if (rq.struct_in_size) memcpy(ch->in_buf, struct_in, rq.struct_in_size);
+  uint32_t expected = seq;
+  const uint32_t next = shm_next_seq(seq);
+  if (!ch->req_seq.compare_exchange_strong(expected, next, std::memory_order_seq_cst,
+                                           std::memory_order_acquire))
+    return false;
+  if (ch->host_waiting.load(std::memory_order_seq_cst)) shm_futex_wake(&ch->req_seq, 1);
+  for (int i = 0; i < 128; ++i) {
+    if (ch->rep_seq.load(std::memory_order_acquire) != seq) break;
+    shm_cpu_relax();
+  }
+  for (;;) {
+    uint32_t cur = ch->rep_seq.load(std::memory_order_acquire);
+    if (cur != seq) {
+      if ((cur & kShmClosedBit) || cur != next) return false;
+      break;
+    }
+    ch->client_waiting.store(1, std::memory_order_seq_cst);
+    cur = ch->rep_seq.load(std::memory_order_seq_cst);
+    if (cur == seq) shm_futex_wait(&ch->rep_seq, cur, 0);
+    ch->client_waiting.store(0, std::memory_order_relaxed);
+  }
+  seq = next;
+  rp = ch->rep;
+  if (rp.scalars_out > kScalars || rp.struct_out_size > kStructMax) {
+    shm_close(ch);
+    return false;
+  }
+  on_bytes(ch->out_buf, rp.struct_out_size);
+  return true;
+}
+
+template <class ShouldStop>
+inline bool shm_host_wait(ShmChannel* ch, uint32_t seen_seq, uint32_t poll_ms, ShouldStop should_stop,
+                          uint32_t* next_seq) {
+  for (int i = 0; i < 256; ++i) {
+    uint32_t cur = ch->req_seq.load(std::memory_order_acquire);
+    if (cur != seen_seq) {
+      if (cur & kShmClosedBit) return false;
+      *next_seq = cur;
+      return true;
+    }
+    shm_cpu_relax();
+  }
+  for (;;) {
+    uint32_t cur = ch->req_seq.load(std::memory_order_acquire);
+    if (cur != seen_seq) {
+      if (cur & kShmClosedBit) return false;
+      *next_seq = cur;
+      return true;
+    }
+    if (should_stop()) return false;
+    ch->host_waiting.store(1, std::memory_order_seq_cst);
+    cur = ch->req_seq.load(std::memory_order_seq_cst);
+    if (cur == seen_seq && !should_stop()) shm_futex_wait(&ch->req_seq, cur, poll_ms);
+    ch->host_waiting.store(0, std::memory_order_relaxed);
+  }
+}
+
+inline bool shm_host_reply(ShmChannel* ch, uint32_t seen_seq, uint32_t next_seq, const Reply& rp,
+                           const void* struct_out, uint32_t struct_out_size) {
+  if (struct_out_size > kStructMax) return false;
+  ch->rep = rp;
+  if (struct_out_size) memcpy(ch->out_buf, struct_out, struct_out_size);
+  uint32_t expected = seen_seq;
+  if (!ch->rep_seq.compare_exchange_strong(expected, next_seq, std::memory_order_seq_cst,
+                                           std::memory_order_acquire))
+    return false;
+  if (ch->client_waiting.load(std::memory_order_seq_cst)) shm_futex_wake(&ch->rep_seq, 1);
+  return true;
+}
 
 }  // namespace idroid::gpulink

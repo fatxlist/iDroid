@@ -208,9 +208,15 @@ int g_ram_fd = -1;
 uint64_t g_ram_size = 0;
 
 // This process's client at the host (g_lock).
+struct Conn {
+  int fd = -1;
+  gpulink::ShmChannel* shm = nullptr;
+  uint32_t seq = 0;
+};
+
 uint64_t g_client = 0, g_key = 0;
 int g_region_fd = -1;
-std::vector<int> g_idle, g_busy;  // its connections
+std::vector<Conn> g_idle, g_busy;  // its connections
 // Connections whose handshake is in flight: not g_busy yet, but the client's close shuts
 // them down too (the handshake holds no lock that close needs).
 std::vector<int> g_connecting;
@@ -328,18 +334,72 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
   return ok;
 }
 
+void close_conn(Conn& c, bool signal_shm) {
+  if (c.shm) {
+    if (signal_shm) gpulink::shm_close(c.shm);
+    munmap(c.shm, sizeof(gpulink::ShmChannel));
+    c.shm = nullptr;
+  }
+  if (c.fd >= 0) {
+    ::close(c.fd);
+    c.fd = -1;
+  }
+  c.seq = 0;
+}
+
+void try_upgrade_shm(Conn& c) {
+  if (c.fd < 0 || c.shm) return;
+  gpulink::Request rq{};
+  rq.magic = gpulink::kMagic;
+  rq.op = gpulink::kShmChannel;
+  rq.scalars_out = 1;
+  gpulink::Reply rp{};
+  std::vector<uint8_t> bytes;
+  int shm_fd = -1;
+  const bool answered = exchange(c.fd, rq, nullptr, rp, bytes, &shm_fd);
+  if (!answered || rp.result != 0 || shm_fd < 0 || rp.scalars_out < 1 ||
+      rp.out[0] != sizeof(gpulink::ShmChannel)) {
+    if (shm_fd >= 0) ::close(shm_fd);
+    return;
+  }
+  void* mapped =
+      mmap(nullptr, sizeof(gpulink::ShmChannel), PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+  ::close(shm_fd);
+  if (mapped == MAP_FAILED) return;
+  auto* ch = static_cast<gpulink::ShmChannel*>(mapped);
+  std::atomic_thread_fence(std::memory_order_acquire);
+  if (ch->magic != gpulink::kShmMagic || ch->version != gpulink::kShmVersion) {
+    munmap(mapped, sizeof(gpulink::ShmChannel));
+    return;
+  }
+  c.shm = ch;
+  c.seq = 0;
+}
+
+bool conn_exchange(Conn& c, const gpulink::Request& rq, const void* struct_in, gpulink::Reply& rp,
+                   std::vector<uint8_t>& bytes) {
+  if (c.shm) {
+    return gpulink::shm_client_exchange(c.shm, c.seq, rq, struct_in, rp,
+                                        [&](const uint8_t* out_data, uint32_t out_size) {
+                                          if (out_size) bytes.assign(out_data, out_data + out_size);
+                                          else bytes.clear();
+                                        });
+  }
+  return exchange(c.fd, rq, struct_in, rp, bytes);
+}
+
 // A connection of this process's client for one call, the client opened at the first.
-// When require_open is true, returns -2 if the shared client has no open contexts (g_opens == 0).
-int take_connection(uint32_t* generation, bool require_open = false) {
+// When require_open is true, returns fd == -2 if the shared client has no open contexts (g_opens == 0).
+Conn take_connection(uint32_t* generation, bool require_open = false) {
   {
     std::lock_guard<std::mutex> hold(g_lock);
-    if (require_open && g_opens == 0) return -2;
+    if (require_open && g_opens == 0) return Conn{-2, nullptr, 0};
     *generation = g_generation;
     if (!g_idle.empty()) {
-      int fd = g_idle.back();
+      Conn c = g_idle.back();
       g_idle.pop_back();
-      g_busy.push_back(fd);
-      return fd;
+      g_busy.push_back(c);
+      return c;
     }
   }
   // The handshake below waits for the host's reply, so it holds no lock that the
@@ -348,12 +408,12 @@ int take_connection(uint32_t* generation, bool require_open = false) {
   uint64_t client = 0, key = 0;
   {
     std::lock_guard<std::mutex> hold(g_lock);
-    if (*generation != g_generation) return -2;
+    if (*generation != g_generation) return Conn{-2, nullptr, 0};
     if (!g_idle.empty()) {
-      int fd = g_idle.back();
+      Conn c = g_idle.back();
       g_idle.pop_back();
-      g_busy.push_back(fd);
-      return fd;
+      g_busy.push_back(c);
+      return c;
     }
     client = g_client;
     key = g_key;
@@ -361,13 +421,13 @@ int take_connection(uint32_t* generation, bool require_open = false) {
   const int fd = dial();
   if (fd < 0) {
     logf("ikernel: the GPU's host at %s is gone (errno %d)", g_host.c_str(), errno);
-    return -1;
+    return Conn{-1, nullptr, 0};
   }
   {
     std::lock_guard<std::mutex> hold(g_lock);
     if (*generation != g_generation) {
       ::close(fd);
-      return -2;
+      return Conn{-2, nullptr, 0};
     }
     g_connecting.push_back(fd);
   }
@@ -380,19 +440,21 @@ int take_connection(uint32_t* generation, bool require_open = false) {
   std::vector<uint8_t> bytes;
   int region = -1;
   const bool answered = exchange(fd, rq, nullptr, rp, bytes, &region);
+  Conn c{fd, nullptr, 0};
+  if (answered && rp.result == 0 && (client || region >= 0)) try_upgrade_shm(c);
   std::lock_guard<std::mutex> hold(g_lock);
   auto it = std::find(g_connecting.begin(), g_connecting.end(), fd);
   if (it != g_connecting.end()) g_connecting.erase(it);
   if (!answered || rp.result != 0 || (!client && region < 0)) {
     if (region >= 0) ::close(region);
-    ::close(fd);
-    return -1;
+    close_conn(c, true);
+    return Conn{-1, nullptr, 0};
   }
   if (*generation != g_generation) {
     // The client ended under the handshake: this connection is of no one's.
     if (region >= 0) ::close(region);
-    ::close(fd);
-    return -2;
+    close_conn(c, true);
+    return Conn{-2, nullptr, 0};
   }
   if (!g_client) {
     g_client = rp.client;
@@ -401,31 +463,39 @@ int take_connection(uint32_t* generation, bool require_open = false) {
   } else if (region >= 0) {
     ::close(region);
   }
-  g_busy.push_back(fd);
-  return fd;
+  g_busy.push_back(c);
+  return c;
 }
 
-void give_connection(int fd, uint32_t generation, bool good) {
-  std::lock_guard<std::mutex> hold(g_lock);
-  auto it = std::find(g_busy.begin(), g_busy.end(), fd);
-  if (it != g_busy.end()) {
-    *it = g_busy.back();
-    g_busy.pop_back();
+void give_connection(Conn c, uint32_t generation, bool good) {
+  {
+    std::lock_guard<std::mutex> hold(g_lock);
+    auto it = std::find_if(g_busy.begin(), g_busy.end(), [&](const Conn& b) { return b.fd == c.fd; });
+    if (it != g_busy.end()) {
+      *it = g_busy.back();
+      g_busy.pop_back();
+    }
+    // One of a client that has ended since, or that failed, is not used again. A failed one
+    // ends the client at the host, as any of its connections' ends does.
+    if (good && generation == g_generation) {
+      g_idle.push_back(c);
+      return;
+    }
   }
-  // One of a client that has ended since, or that failed, is not used again. A failed one
-  // ends the client at the host, as any of its connections' ends does.
-  if (good && generation == g_generation) g_idle.push_back(fd);
-  else ::close(fd);
+  close_conn(c, true);
 }
 
 // The client's end here (g_lock held): its connections closed, which is its close at the
 // host, the calls in flight on them let go. The window's range is the caller's to drop.
 void end_client() {
-  for (int fd : g_idle) ::close(fd);
+  for (Conn& c : g_idle) close_conn(c, true);
   g_idle.clear();
   // A call in flight holds its connection, and closes it as it returns. A handshake in
   // flight is shut down the same way: its owner sees the end and gives the connection up.
-  for (int fd : g_busy) shutdown(fd, SHUT_RDWR);
+  for (Conn& c : g_busy) {
+    if (c.shm) gpulink::shm_close(c.shm);
+    shutdown(c.fd, SHUT_RDWR);
+  }
   for (int fd : g_connecting) shutdown(fd, SHUT_RDWR);
   g_connecting.clear();
   if (g_region_fd >= 0) ::close(g_region_fd);
@@ -573,9 +643,9 @@ int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const st
     }
   }
   uint32_t generation = 0;
-  int fd = take_connection(&generation, require_open);
-  if (fd == -2) return kIOReturnNotOpen;
-  if (fd < 0) return kIOReturnNotReady;
+  Conn conn = take_connection(&generation, require_open);
+  if (conn.fd == -2) return kIOReturnNotOpen;
+  if (conn.fd < 0) return kIOReturnNotReady;
   gpulink::Request rq{};
   rq.magic = gpulink::kMagic;
   rq.op = op;
@@ -586,8 +656,8 @@ int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const st
   rq.struct_out_max = struct_out_max;
   for (size_t i = 0; i < in.size(); ++i) rq.in[i] = in[i];
   gpulink::Reply rp{};
-  const bool answered = exchange(fd, rq, struct_in.data(), rp, struct_out);
-  give_connection(fd, generation, answered);
+  const bool answered = conn_exchange(conn, rq, struct_in.data(), rp, struct_out);
+  give_connection(conn, generation, answered);
   if (!answered) {
     // The client ended under the call (its close here, or the host's end).
     struct_out.clear();
@@ -799,8 +869,8 @@ void reset_after_fork() {
   if (g_host.empty()) {
     g_slot = -1;  // the parent's, by its pid in the table
   } else {
-    for (int fd : g_idle) ::close(fd);
-    for (int fd : g_busy) ::close(fd);
+    for (Conn& c : g_idle) close_conn(c, false);
+    for (Conn& c : g_busy) close_conn(c, false);
     for (int fd : g_connecting) ::close(fd);
     g_idle.clear();
     g_busy.clear();
@@ -958,22 +1028,36 @@ void event_port_gone(uint64_t name) {
 
 namespace {
 // The display's connection to the host: the thread that shows swaps is its only user.
-int g_display_fd = -1;
+Conn g_display{};
 int g_display_pid = 0;
+
+int32_t plain_conn_call(Conn& c, gpulink::Op op, std::initializer_list<uint64_t> in,
+                        uint64_t* out0 = nullptr) {
+  gpulink::Request rq{};
+  rq.magic = gpulink::kMagic;
+  rq.op = op;
+  for (uint64_t v : in) rq.in[rq.scalars_in++] = v;
+  gpulink::Reply rp{};
+  std::vector<uint8_t> bytes;
+  if (!conn_exchange(c, rq, nullptr, rp, bytes)) return kIOReturnNotReady;
+  if (out0) *out0 = rp.out[0];
+  return rp.result;
+}
 
 int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr) {
   if (g_host.empty()) return kIOReturnUnsupported;
   if (g_display_pid != getpid()) {  // a fork's child: the parent's connection is not its own
-    if (g_display_fd >= 0) ::close(g_display_fd);
-    g_display_fd = -1;
+    close_conn(g_display, false);
     g_display_pid = getpid();
   }
-  if (g_display_fd < 0) g_display_fd = dial();
-  if (g_display_fd < 0) return kIOReturnNotReady;
-  const int32_t r = plain_call(g_display_fd, op, in, out0);
+  if (g_display.fd < 0) {
+    g_display.fd = dial();
+    if (g_display.fd >= 0) try_upgrade_shm(g_display);
+  }
+  if (g_display.fd < 0) return kIOReturnNotReady;
+  const int32_t r = plain_conn_call(g_display, op, in, out0);
   if (r == kIOReturnNotReady) {  // no answer, or the port names no event
-    ::close(g_display_fd);
-    g_display_fd = -1;
+    close_conn(g_display, true);
   }
   return r;
 }

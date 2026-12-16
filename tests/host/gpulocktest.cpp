@@ -258,6 +258,209 @@ int main() {
   host.thread.join();
   close(host.listen_fd);
   close(host.region_fd);
+
+  // Second test: shared-memory futex channel (gpulink::kShmChannel) round-trip + abort wakeup.
+  {
+    struct MockShmHost {
+      int listen_fd = -1;
+      int region_fd = -1;
+      std::string name;
+      std::atomic<bool> stop{false};
+      std::atomic<int> shm_calls{0};
+      std::atomic<int> socket_method_calls{0};
+      std::atomic<bool> blocking_entered{false};
+      std::atomic<bool> wait_woken{false};
+      std::thread thread;
+
+      void serve() {
+        while (!stop.load()) {
+          pollfd ready{listen_fd, POLLIN, 0};
+          if (poll(&ready, 1, 50) <= 0) continue;
+          int fd = accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+          if (fd < 0) continue;
+          std::thread([this, fd] { connection(fd); }).detach();
+        }
+      }
+
+      void connection(int fd) {
+        std::vector<uint8_t> buf(sizeof(gpulink::Request) + gpulink::kStructMax);
+        gpulink::ShmChannel* ch = nullptr;
+        uint32_t shm_seq = 0;
+        while (true) {
+          uint32_t next_seq = 0;
+          gpulink::Request rq{};
+          std::vector<uint8_t> in_bytes;
+          if (ch) {
+            if (!gpulink::shm_host_wait(ch, shm_seq, 50, [&] { return stop.load(); }, &next_seq)) break;
+            rq = ch->req;
+            if (rq.struct_in_size > gpulink::kStructMax) break;
+            in_bytes.assign(ch->in_buf, ch->in_buf + rq.struct_in_size);
+          } else {
+            ssize_t n;
+            do n = recv(fd, buf.data(), buf.size(), 0);
+            while (n < 0 && errno == EINTR);
+            if (n < static_cast<ssize_t>(sizeof(gpulink::Request))) break;
+            memcpy(&rq, buf.data(), sizeof rq);
+            if (sizeof rq + rq.struct_in_size <= static_cast<size_t>(n))
+              in_bytes.assign(buf.data() + sizeof rq, buf.data() + sizeof rq + rq.struct_in_size);
+          }
+          gpulink::Reply rp{};
+          std::vector<uint8_t> payload;
+          int pass_fd = -1;
+          bool close_pass_fd = false;
+          gpulink::ShmChannel* new_ch = nullptr;
+          switch (rq.op) {
+            case gpulink::kHello: {
+              Record r{};
+              r.magic = 0x56444749;
+              r.wire_version = 3;
+              r.region_size = 4ull << 20;
+              r.device_info_size = 0x460;
+              payload.assign(sizeof r + r.device_info_size, 0);
+              memcpy(payload.data(), &r, sizeof r);
+              uint32_t version = 3, rows = 64;
+              memcpy(payload.data() + sizeof r, &version, sizeof version);
+              memcpy(payload.data() + sizeof r + 0x454, &rows, sizeof rows);
+              rp.struct_out_size = static_cast<uint32_t>(payload.size());
+              break;
+            }
+            case gpulink::kOpen:
+              rp.client = 2;
+              rp.key = 3;
+              pass_fd = region_fd;
+              break;
+            case gpulink::kShmChannel: {
+              int sfd = memfd_create("gpulocktest-shm", MFD_CLOEXEC);
+              void* mapped = MAP_FAILED;
+              if (sfd >= 0 && ftruncate(sfd, static_cast<off_t>(sizeof(gpulink::ShmChannel))) == 0)
+                mapped = mmap(nullptr, sizeof(gpulink::ShmChannel), PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+              if (mapped == MAP_FAILED) {
+                if (sfd >= 0) close(sfd);
+                rp.result = static_cast<int32_t>(0xE00002BD);
+                break;
+              }
+              new_ch = static_cast<gpulink::ShmChannel*>(mapped);
+              gpulink::shm_init(new_ch);
+              rp.scalars_out = 1;
+              rp.out[0] = sizeof(gpulink::ShmChannel);
+              pass_fd = sfd;
+              close_pass_fd = true;
+              break;
+            }
+            case gpulink::kMethod:
+              if (ch) shm_calls.fetch_add(1, std::memory_order_relaxed);
+              else socket_method_calls.fetch_add(1, std::memory_order_relaxed);
+              if (rq.selector == 0x999) {
+                rp.scalars_out = 1;
+                rp.out[0] = rq.in[0] ^ 0x55u;
+                payload = in_bytes;
+                for (uint8_t& b : payload) b ^= 0x3cu;
+                rp.struct_out_size = static_cast<uint32_t>(payload.size());
+              } else if (rq.selector == 0x107) {
+                blocking_entered.store(true, std::memory_order_release);
+                if (ch) {
+                  for (;;) {
+                    uint32_t cur = ch->req_seq.load(std::memory_order_acquire);
+                    if (cur & gpulink::kShmClosedBit) {
+                      wait_woken.store(true, std::memory_order_release);
+                      break;
+                    }
+                    if (stop.load()) break;
+                    gpulink::shm_futex_wait(&ch->req_seq, cur, 500);
+                  }
+                }
+                rp.result = static_cast<int32_t>(0xE00002CD);
+              }
+              break;
+            default:
+              break;
+          }
+          if (ch) {
+            if (!gpulink::shm_host_reply(ch, shm_seq, next_seq, rp, payload.data(), rp.struct_out_size)) break;
+            shm_seq = next_seq;
+          } else {
+            const bool sent = send_reply(fd, rp, payload.data(), payload.size(), pass_fd);
+            if (close_pass_fd && pass_fd >= 0) close(pass_fd);
+            if (!sent) break;
+            if (new_ch) {
+              ch = new_ch;
+              shm_seq = 0;
+            }
+          }
+        }
+        if (ch) {
+          gpulink::shm_close(ch);
+          munmap(ch, sizeof(gpulink::ShmChannel));
+        }
+        close(fd);
+      }
+    };
+
+    MockShmHost shm_host;
+    shm_host.region_fd = memfd_create("gpulocktest-shm-region", MFD_CLOEXEC);
+    if (shm_host.region_fd < 0 || ftruncate(shm_host.region_fd, 4ull << 20) != 0) return 1;
+    shm_host.listen_fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    char sname[64];
+    snprintf(sname, sizeof sname, "@yd7-gpulocktest-shm-%d", static_cast<int>(getpid()));
+    shm_host.name = sname;
+    sockaddr_un saddr{};
+    saddr.sun_family = AF_UNIX;
+    memcpy(saddr.sun_path, sname, strlen(sname));
+    saddr.sun_path[0] = 0;
+    const socklen_t slen = offsetof(sockaddr_un, sun_path) + strlen(sname);
+    if (shm_host.listen_fd < 0 || bind(shm_host.listen_fd, reinterpret_cast<sockaddr*>(&saddr), slen) != 0 ||
+        listen(shm_host.listen_fd, 8) != 0)
+      return 1;
+    shm_host.thread = std::thread([&] { shm_host.serve(); });
+
+    check(gpu::use_host(shm_host.name.c_str()), "use_host adopts the shm mock device");
+    check(gpu::open(gpu::kBundleClient) == 0, "open of the shm accelerator client");
+
+    std::vector<uint64_t> out(1, 0);
+    std::vector<uint8_t> struct_out;
+    const std::string ping = "ping-shm";
+    int32_t mr = gpu::method(gpu::kBundleClient, 0x999, {0x1234}, ping, 64, out, struct_out);
+    std::string expected_pong = ping;
+    for (char& c : expected_pong) c = static_cast<char>(static_cast<uint8_t>(c) ^ 0x3cu);
+    check(mr == 0 && out[0] == (0x1234u ^ 0x55u) &&
+              std::string(struct_out.begin(), struct_out.end()) == expected_pong,
+          "shm method round-trip with scalars and struct payload");
+    check(shm_host.shm_calls.load() == 1 && shm_host.socket_method_calls.load() == 0,
+          "method ran over shared-memory channel rather than socket");
+
+    int32_t wait_result = 0;
+    int64_t wait_done = 0;
+    std::thread wait_call([&] {
+      std::vector<uint64_t> wout(1, 0);
+      std::vector<uint8_t> wstruct;
+      wait_result = gpu::method(gpu::kBundleClient, 0x107, {0}, "", 0, wout, wstruct);
+      wait_done = now_ms();
+    });
+    const int64_t wstart = now_ms();
+    while (!shm_host.blocking_entered.load(std::memory_order_acquire) && now_ms() - wstart < 2000) usleep(1000);
+    check(shm_host.blocking_entered.load(), "blocking shm call reached host");
+
+    const int64_t before_shm_close = now_ms();
+    gpu::close(gpu::kBundleClient);
+    const int64_t shm_close_ms = now_ms() - before_shm_close;
+    check(shm_close_ms < 500, "shm close is not held behind blocking call");
+
+    while (!wait_done && now_ms() - before_shm_close < 1500) usleep(1000);
+    check(wait_done != 0 && wait_done - before_shm_close < 1200, "blocking shm call ends with client close");
+    check(wait_result == static_cast<int32_t>(0xE00002D8) /* NotReady */ ||
+              wait_result == static_cast<int32_t>(0xE00002CD) /* NotOpen */ ||
+              wait_result == static_cast<int32_t>(0xE00002EB) /* Aborted */,
+          "blocking shm call reports closed/aborted status");
+    const int64_t wake_start = now_ms();
+    while (!shm_host.wait_woken.load(std::memory_order_acquire) && now_ms() - wake_start < 500) usleep(1000);
+    check(shm_host.wait_woken.load(), "host shm_host_wait wakes immediately on close");
+
+    wait_call.join();
+    shm_host.stop.store(true, std::memory_order_release);
+    shm_host.thread.join();
+    close(shm_host.listen_fd);
+    close(shm_host.region_fd);
+  }
   printf("gpulocktest: %s\n", failures ? "FAILED" : "all ok");
   return failures ? 1 : 0;
 }
