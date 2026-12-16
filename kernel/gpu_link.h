@@ -102,6 +102,13 @@ enum Op : uint32_t {
   // first; one whose picture never reached the glass, never. kIOReturnUnsupported where nothing
   // shows the host's pictures. Of no client.
   kShown = 16,
+
+  // The calling process's thread in[0] (a host thread id) carries iOS's frames: the
+  // compositor's render thread, or the main thread of a process spawned as an app. The host
+  // puts it under the frame's performance hint with the threads of its own that carry the frame
+  // (gpu/host/frame_hint.hpp). kIOReturnBadArgument where the thread is not the caller's. Of no
+  // client.
+  kFrameThread = 17,
 };
 inline constexpr uint32_t kShownMax = 5;
 

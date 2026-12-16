@@ -113,6 +113,10 @@ struct Shown {
 // caller closes it): how many, 0 after the wait; -1 where no host answers (there is none, or it
 // is gone), -2 where the host tells of no swap (it has no display of its own).
 int shown(int* link, Shown* out, int max, uint32_t timeout_ms);
+// The calling thread carries iOS's frames (the compositor's render thread, an app's main
+// thread): the host gives it the frame's performance hint (kernel/gpu_link.h's kFrameThread).
+// Nothing where there is no host.
+void frame_thread();
 
 // The single-layer case with no outstanding release from the previous swap. `swap` and
 // `not_before_ns` as present_surface's.
