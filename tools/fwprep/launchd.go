@@ -785,6 +785,9 @@ func jobCmd(args []string) error {
 	if err := saveCPUOverlay(filepath.Join(*root, "private/preboot/Cryptexes/OS", iosCacheDir)); err != nil {
 		return err
 	}
+	if err := refreshWallpaperCacheMetadata(*root); err != nil {
+		return err
+	}
 	// The app runs this before every boot.
 	clearSetAside(*root)
 	// Last: a failure here must not hold the other jobs back.
