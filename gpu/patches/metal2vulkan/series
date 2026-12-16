@@ -56,3 +56,4 @@ Wake-command-buffer-waiters-at-their-requested-miles.patch
 Runtime-share-barriers-and-merge-adjacent-same-value.patch
 Avoid-transient-allocations-for-in-place-colour-read.patch
 Runtime-reuse-stack-arrays-for-input-attachment-desc.patch
+Reuse-dominating-pixel-center-interpolations.patch
