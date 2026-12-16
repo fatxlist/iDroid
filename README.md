@@ -1,154 +1,129 @@
 <p align="center">
-  <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
+  <img src="assets/idroid-logo.svg" alt="iDroid-frankel" width="96" height="96">
 </p>
 
-<h1 align="center">iDroid</h1>
+<h1 align="center">iDroid-frankel</h1>
 
 <p align="center">
-  Run unmodified iOS natively on Android, inside an ordinary app.<br>
-  No flashing. No root. No CPU emulation.
+  Unmodified iOS on the Google Pixel 10, inside an ordinary app.<br>
+  No root, no flashing, no CPU emulation.
 </p>
 
 <p align="center">
-  <a href="https://idroid.run/">Website</a> ·
-  <a href="https://github.com/tiann/iDroid/releases/latest">Download APK</a> ·
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Demo Video</a> ·
   <a href="KNOWN-ISSUES.md">Known Issues</a> ·
-  <a href="https://github.com/tiann/iDroid/discussions">Discussions</a>
+  <a href="https://github.com/fatxlist/iDroid-frankel/issues">Issues</a> ·
+  <a href="https://github.com/tiann/iDroid">Upstream iDroid</a>
 </p>
 
 ---
 
-iDroid runs an unmodified iOS system on Android — up to the Home Screen and apps — natively
-on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU
-emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's XNU kernel.
+**iDroid-frankel** is a fork based on [iDroid](https://github.com/tiann/iDroid), tuned for and
+tested on a single device: the **Google Pixel 10 (`frankel`)**. Other phones are not supported
+here; for other devices, use [upstream iDroid](https://github.com/tiann/iDroid). This fork is
+not affiliated with or endorsed by the upstream iDroid project.
 
-> **Work in progress.** Expect rough edges and missing features. iDroid contains no Apple
-> software: the app downloads the firmware directly from Apple's servers onto your device.
+> **Work in progress.** Expect rough edges and missing features. This repository contains no
+> Apple software: the app downloads the firmware directly from Apple's servers onto your device.
 
-## Demo
+## Target device
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">
-    <img src="https://img.youtube.com/vi/Af5EwiU-crM/maxresdefault.jpg" alt="iOS 27.2 running on Android in an ordinary app" width="600">
-  </a>
-</p>
+Only the following configuration is supported:
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Watch on YouTube Shorts: iOS 27.2 running on Android in an ordinary app</a>
-  · Interactive preview at <a href="https://idroid.run/">idroid.run</a>
-</p>
+| Component | Specification |
+| --- | --- |
+| **Device** | Google Pixel 10 (`frankel`) |
+| **SoC** | Tensor G5 (ARMv9.2) |
+| **RAM** | 12 GB |
+| **Host pages** | 4 KiB |
+| **OS** | Android 17 (SDK 37) |
+| **GPU** | Imagination PowerVR DXT-48-1536 (Vulkan 1.4, system driver) |
+| **Free storage** | 50 GB free (less when using a local IPSW file) |
+| **Firmware** | iOS 27.2.1 (`24B156`) for iPhone 14 (`iPhone14,7`), ~11 GB, downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
 
-## What it can do
+## What's different from upstream
 
-- **Ordinary app, no flashing or root.** Your Android system and data stay untouched.
-  Switching away keeps iOS running in the background; force-stopping or uninstalling the app
-  shuts it down cleanly.
-- **Native speed.** iOS code runs directly on your phone's CPU with no instruction
+- **Single target (`frankel`).** Built, tuned and tested only for Google Pixel 10 on Android 17;
+  other devices the upstream code still knows about are unsupported here.
+- **PowerVR DXT GPU path.** Tuned for PowerVR DXT-48-1536 with a pipeline cache,
+  `BGRA8Unorm` storage routed through an RGBA8 view, and `metal2vulkan` performance patches in
+  [`gpu/patches/`](gpu/patches/).
+- **Host & display tuning.** Runs command buffer decoders at render priority, uses dedicated
+  display swap workers, and includes kernel/GPU-host optimizations for Pixel 10 (reduced
+  staging allocations and lock contention).
+
+## What works
+
+- **Ordinary app, no flashing or root.** Your Android system and data stay untouched. Switching
+  away keeps iOS running in the background; force-stopping or uninstalling the app shuts it
+  down cleanly.
+- **Native speed.** iOS code runs directly on Pixel 10's ARMv9.2 CPU with no instruction
   translation. After initial setup, iOS boots to the Home Screen in under a minute.
-- **Hardware-accelerated graphics (up to 120 FPS).** Metal runs on your phone's GPU via
-  Vulkan at up to your screen's refresh rate. Devices without a supported GPU are not
-  supported; CPU rendering can be chosen there, and is slow.
+- **Hardware-accelerated graphics (up to 120 Hz).** Metal runs on Pixel 10's PowerVR
+  DXT-48-1536 GPU via Vulkan at up to the screen's refresh rate.
 - **Full-screen touch, gestures, keys, and sound.** Displays edge-to-edge around camera
-  cutouts, supports iOS edge swipes (Home, Control Center) and Android volume keys, and
-  plays iOS audio through your speaker.
-- **Internet access.** iOS apps share your Android device's outbound network connection,
-  while internal listening services stay confined to loopback.
-- **Install `.ipa` apps.** Share an `.ipa` file to iDroid or open it with *"Install in
-  iOS"* to install unencrypted builds onto the Home Screen. (App Store downloads are
-  encrypted and will not run.) The same installer accepts IPA-format `.tipa` files.
-  For downloads inside iOS, install **iDroid Assistant** in Android settings
-  within iDroid, then share a file from Files to iDroid and confirm in iOS.
-  This does not provide TrollStore privileges.
-- **Browse an Android folder in Files (experimental).** Choose *Shared Android folder*
-  in iDroid settings and grant read access to one folder. In the iOS assistant, tap
-  *Connect or refresh Android folder*, then enable *iDroid* in *Files → Browse → … → Edit*.
-  Update the assistant in iDroid settings after upgrading the bundled provider.
-  Refresh from the assistant after changes. Stopping sharing blocks new reads but
-  does not erase copies already downloaded to iOS.
+  cutouts, supports iOS edge swipes (Home, Control Center) and Android volume keys, and plays
+  iOS audio through the speaker.
+- **Internet access.** iOS apps share your Android device's outbound network connection, while
+  internal listening services stay confined to loopback.
+- **Install `.ipa` apps.** Share an `.ipa` or IPA-format `.tipa` file to the app or open it
+  with *"Install in iOS"* to install unencrypted builds onto the Home Screen. (App Store
+  downloads are encrypted and will not run.) For downloads inside iOS, install **iDroid
+  Assistant** in the app's settings, then share a file from Files and confirm in iOS.
+- **Browse an Android folder in Files (experimental).** Choose *Shared Android folder* in
+  settings, grant read access to one folder, and connect it from the iOS assistant.
 
 ## How it works
 
-Android phones and iPhones share the arm64 architecture, so iDroid replaces only the kernel:
+Android and iPhone both use arm64, so iDroid-frankel replaces only the kernel:
 
-- **`ikernel` plays XNU.** Every system call iOS makes is intercepted via `seccomp` and
-  answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
+- **`ikernel` plays XNU.** Guest system calls are intercepted via `seccomp` and answered by
+  `ikernel` (BSD calls, Mach IPC, IOKit, and more).
 - **Real processes.** Each iOS process runs as a Linux process inside the app's sandbox,
   sharing kernel state through shared memory.
-- **Metal on your GPU.** On supported GPUs, Metal is translated to Vulkan through
-  [reims-vgpu](https://github.com/steelbrain/reims-vgpu) and `metal2vulkan`, with CPU
-  rendering as fallback.
-- **Hardware described, not emulated.** The display, touch, volume keys, speaker, and motion
-  sensors (accelerometer, gyroscope, magnetometer, with device motion and which way up the
-  phone is held, so the screen turns with it) are exposed directly to iOS as its own devices.
+- **Metal on Vulkan.** Metal is translated to Vulkan through
+  [reims-vgpu](https://github.com/steelbrain/reims-vgpu) and `metal2vulkan` with
+  PowerVR-specific patches.
+- **Hardware described, not emulated.** Display, touch, volume keys, speaker, and motion
+  sensors are exposed directly to iOS as its own devices.
 
 For technical details, see [docs/architecture.md](docs/architecture.md) and
 [gpu/README.md](gpu/README.md).
 
-## Requirements
+## Building and installing
 
-The in-app setup guide checks your device automatically. See
-[KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current device and GPU compatibility.
-
-| Requirement | Details |
-| --- | --- |
-| **Processor** | arm64 with LSE atomics |
-| **Kernel** | Linux 4.19+ without pointer authentication. With it, Linux 5.13+ or a kernel with PAC key control backported (e.g. Android 5.10 GKI). |
-| **Memory** | 6 GB RAM for iOS, 8 GB recommended. Support for 4 GB is experimental. Enable memory expansion if available. |
-| **Free storage** | 50 GB free (less when using a local IPSW file) |
-| **GPU** | Android 11 or later and a supported GPU ([KNOWN-ISSUES.md](KNOWN-ISSUES.md#gpu)). Other devices are not supported: iOS starts there only once you choose CPU rendering, which is slow. |
-| **Firmware** | iOS 27.2.1 for iPhone 14, downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
-
-## Getting started
-
-1. Download the latest `iDroid-*.apk` from
-   [Releases](https://github.com/tiann/iDroid/releases/latest), install it, and open it.
-   Untested builds of the latest code, made at every change, are the
-   [beta](https://github.com/tiann/iDroid/releases/tag/beta) pre-release; turn on
-   **Settings → Beta builds** to be offered them in the app.
-2. Follow the first-run setup guide:
-   - **Check device:** checks processor, kernel, memory, storage, and GPU.
-   - **Allow processes:** lifts Android's child-process ("phantom process") limit
-     (Developer options on Android 13+, ADB on Android 12) and allows background running.
-   - **Get firmware:** downloads the required firmware (~11 GB, resumable) from Apple's
-     servers, or lets you pick a local IPSW file already on your phone.
-   - **Prepare:** unpacks and prepares the firmware on the phone (about two minutes).
-3. **Boot iOS.** The first boot takes a few minutes at the Apple logo, like setting up a
-   newly restored iPhone. Later boots take under a minute and go straight to the Home Screen
-   (there is no lock screen, and the side button does not lock).
-
-### Running in Docker
-
-You can also run iDroid on an `arm64` Linux host (Linux 5.13+) or an Apple Silicon Mac
-(via OrbStack, Docker Desktop, or Colima) with at least 8 GB of RAM available to Docker
-(on macOS, allocate at least 8 GB to the Docker VM) and ~40 GB free disk:
+This fork provides no prebuilt APK releases. Build from source and install over ADB (see
+[docs/building.md](docs/building.md) for toolchains and full details):
 
 ```sh
-docker run --rm -it \
-  --platform linux/arm64 \
-  --security-opt seccomp=unconfined \
-  -p 127.0.0.1:8080:8080 \
-  -v idroid-data:/data \
-  ghcr.io/tiann/idroid:latest
+scripts/build-apk.sh
+ANDROID_SERIAL=<pixel-serial> adb install -r build/apk/idroid.apk
 ```
 
-The image contains no Apple firmware: on first start, it downloads the required iOS
-firmware (~11 GB) from Apple's servers into the `idroid-data` volume and prepares the
-rootfs; subsequent runs reuse that volume. Once booted, open http://127.0.0.1:8080 for the
-interactive web viewer. See [Dockerfile](Dockerfile) and
-[docker-compose.yml](docker-compose.yml) to build locally or mount optional guest
-components.
+Set `ANDROID_SERIAL` to your Pixel 10's ADB serial (the scripts default to `emulator-5554`).
 
-### Troubleshooting & bug reports
+> **Package conflict:** This fork still uses the `dev.idroid.panel` package name, so it
+> conflicts with upstream's official app. Uninstall any existing `dev.idroid.panel` build
+> before installing.
 
-Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before opening an issue. To share logs for a bug
-report, long-press iDroid's icon → **Settings** → **Share logs** right after the problem
-(before reopening the app, as each boot overwrites the log) and attach the ZIP to a
-[bug report](https://github.com/tiann/iDroid/issues/new/choose).
+Then follow the first-run setup guide in the app:
+
+1. **Check device:** verifies processor, kernel, memory, storage, and GPU.
+2. **Allow processes:** lifts Android's child-process ("phantom process") limit in Developer
+   options and allows background running.
+3. **Get firmware:** downloads the required iOS 27.2.1 firmware (~11 GB, resumable) from
+   Apple's servers, or lets you pick a local IPSW file on your phone.
+4. **Prepare & boot:** unpacks and prepares the firmware on the phone (about two minutes), then
+   boots iOS. The first boot takes a few minutes at the Apple logo; later boots take under a
+   minute and go straight to the Home Screen.
+
+## Troubleshooting
+
+Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before opening an issue. To share logs for a bug report,
+long-press the app's icon → **Settings** → **Share logs** right after the problem (before
+reopening the app, as each boot overwrites the log) and attach the ZIP to a
+[bug report](https://github.com/fatxlist/iDroid-frankel/issues/new).
 
 ## Documentation
-
-Want to build iDroid from source, inspect how it works, or contribute?
 
 | Document | Contents |
 | --- | --- |
@@ -157,13 +132,14 @@ Want to build iDroid from source, inspect how it works, or contribute?
 | [docs/architecture.md](docs/architecture.md) | System internals, Android app details, host links, and repository layout |
 | [gpu/README.md](gpu/README.md) | Hardware rendering, GPU build, tests, and frame-rate benchmarks |
 | [docs/gpu/README.md](docs/gpu/README.md) | GPU engineering notes and driver workarounds |
-| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Known issues, device requirements, and GPU support status |
+| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Known issues and Pixel 10 GPU status |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off, and clean-room policy |
 
 ## Legal
 
-iDroid is an independent project, not affiliated with or endorsed by Apple or Google.
-iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.
+iDroid-frankel, a fork of iDroid, is an independent project, not affiliated with or endorsed by
+Apple, Google, or the upstream iDroid project. iOS and iPhone are trademarks of Apple Inc.;
+Android is a trademark of Google LLC.
 
 This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names of
 system calls and MIG routines taken from the tables in Apple's open-source XNU;
@@ -179,16 +155,15 @@ The apple is the project's own drawing.
 
 Copyright (C) 2026 the iDroid authors (each commit's author, in the git history).
 
-iDroid is free software: you can redistribute it and/or modify it under the terms of the
-GNU General Public License as published by the Free Software Foundation, either version 3
+iDroid-frankel is free software: you can redistribute it and/or modify it under the terms of
+the GNU General Public License as published by the Free Software Foundation, either version 3
 of the License, or (at your option) any later version ([LICENSE](LICENSE)). It is
 distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
 implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. Each source file
 names its license on its first line (`SPDX-License-Identifier`).
 
 As section 7(e) of the GPL allows, the license grants no rights under trademark law to the
-name "iDroid" or to the project's picture: a changed version takes a name and an icon of its
-own ([TRADEMARKS.md](TRADEMARKS.md)).
+name "iDroid" or to the project's picture: see [TRADEMARKS.md](TRADEMARKS.md).
 
 Other people's work in the repository and in the app stays under its own license:
 
