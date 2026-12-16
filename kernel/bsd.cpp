@@ -326,10 +326,6 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   // Keep O_NOFOLLOW on host open(2) for "/.nofollow/" paths so a concurrent swap of the
   // final component to a symlink after path::resolve() cannot open or truncate its target.
   if (path::has_nofollow_prefix(gpth)) lflags |= O_NOFOLLOW;
-  if (((lflags & O_ACCMODE) != O_RDONLY || (lflags & (O_CREAT | O_TRUNC | O_APPEND))) &&
-      d::is_macos_sealed_host_path(host_path)) {
-    return Sys::fail(d::EROFS_);
-  }
   if ((lflags & O_TRUNC) && is_log_file(-1, host_path)) {
     logf("ikernel: pid %d (%s) opens the kernel log with O_TRUNC (%s): not truncated", proc::self_pid(),
          g_exe_path, host_path);
@@ -419,16 +415,8 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (!strcmp(host_path, "/dev/idroid-mic-demand")) return open_microphone(dflags, true);
   if (!strcmp(host_path, hostlink::kAudioDevice)) {
     // The speaker is the audio server's alone: the volume link's owner is whoever holds it,
-    // so nothing else may hold it first. On macOS 15+, CoreAudio hosts third-party HAL plug-ins
-    // out-of-process in com.apple.audio.Core-Audio-Driver-Service.helper.
-    static constexpr const char* kMacDriverHelper =
-        "/System/Library/Frameworks/CoreAudio.framework/Versions/A/XPCServices/"
-        "com.apple.audio.Core-Audio-Driver-Service.helper.xpc/Contents/MacOS/"
-        "com.apple.audio.Core-Audio-Driver-Service.helper";
-    bool allowed = identity::mac()
-                       ? (!strcmp(g_exe_path, "/usr/sbin/coreaudiod") || !strcmp(g_exe_path, kMacDriverHelper))
-                       : !strcmp(g_exe_path, "/usr/libexec/audiomxd");
-    if (!allowed) return Sys::fail(d::EPERM_);
+    // so nothing else may hold it first.
+    if (strcmp(g_exe_path, "/usr/libexec/audiomxd")) return Sys::fail(d::EPERM_);
     return host(hostlink::audio_open(lflags & O_CLOEXEC));
   }
   if (!strcmp(host_path, hostlink::kVolumeDevice)) return host(hostlink::volume_open(lflags & O_CLOEXEC));
@@ -1467,7 +1455,8 @@ static bool is_loopback_darwin_addr(uint64_t addr, uint64_t len) {
 // estimated from byte lengths using a 1460-byte MSS; loopback transfers are charged
 // to lo0 rather than en0.
 static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, uint64_t darwin_peer_len = 0) {
-  if (result.err || !result.v0 || !identity::mac()) return result;
+  return result;
+  if (result.err || !result.v0) return result;
   struct stat st{};
   if (fstat(fd, &st)) return result;
   if (S_ISREG(st.st_mode)) {
@@ -1770,7 +1759,6 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!strcmp(hp, torch::kDevice)) {
         return (amode & X_OK) ? Sys::fail(d::EACCES_) : Sys::ok();
       }
-      if ((amode & W_OK) && d::is_macos_sealed_host_path(hp)) return Sys::fail(d::EROFS_);
       const bool use_eff = n == B_faccessat && (a[3] & d::AT_EACCESS_);
       int r = access_guest(hp, amode, use_eff);
       return r ? Sys::fail(r) : Sys::ok();
@@ -1798,8 +1786,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (flags & ((1 << 9) | 4)) mode |= R_OK;
           if (flags & ((1 << 11) | 1)) mode |= X_OK;
           if (flags & (0x1ff400 | 2) & ~(1 << 11)) mode |= W_OK;
-          if ((mode & W_OK) && d::is_macos_sealed_host_path(hp)) res = d::EROFS_;
-          else res = access_guest(hp, mode, true);
+          res = access_guest(hp, mode, true);
         }
         if (a[2]) memcpy(gp<uint8_t>(a[2]) + i * 4, &res, 4);
       }
@@ -2562,12 +2549,6 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (rc != 0) return errno == ENOENT || errno == ENOTDIR;
           return static_cast<uint64_t>(st.st_ino) != ino || volume_dev(host) != fsid;
         };
-        if (((lflags & O_ACCMODE) != O_RDONLY || (lflags & (O_CREAT | O_TRUNC | O_APPEND))) &&
-            d::is_macos_sealed_host_path(host)) {
-          *err_out = d::EROFS_;
-          *stale_out = path_stale();
-          return -1;
-        }
         int fd = open(host, (lflags & ~(O_CREAT | O_TRUNC)) | O_CLOEXEC, 0);
         if (fd < 0) {
           const int e = errno;

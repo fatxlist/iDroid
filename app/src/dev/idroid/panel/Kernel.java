@@ -24,14 +24,10 @@ final class Kernel {
     private static final String TAG = "iDroid";
     private static final long PANEL_GONE_MS = 5000;  // for a killed system's panel link to close
     static final String DEFAULT_SERIAL = "F2LXJ0NN0D27";
-    private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
-    private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     static final int MAX_SERIAL_LENGTH = 32;
     private static final String SERIAL_FIRST = "CDFGHJKMNP";
     private static final String SERIAL_CHARS = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
     static volatile BootStats stats;
-    private static volatile String activeMacPanelSpec;
-    private static volatile File lastMacPanelFile;
     private static Process process;  // the first ikernel process (launchd), if this app process started it
     private static final String AVC_DECODER = "--avc-decoder";
     private static final String HEVC_DECODER = "--hevc-decoder";
@@ -91,9 +87,7 @@ final class Kernel {
         NetworkLink.start(c, home(c));
         AndroidFolder.start(c, Device.current(c));
         if (panelAnswers(c)) {
-            Device current = Device.current(c);
-            if (current == Device.MAC) activeMacPanelSpec = savedMacPanelSpec(c);
-            if ((current == Device.PHONE || current == Device.MAC) && video == null)
+            if (video == null)
                 video = VideoDecoderLink.reattach(home(c));
             return State.RUNNING;
         }
@@ -145,7 +139,6 @@ final class Kernel {
         syncAppliedSerial(home, bootSerial);
         // Hardware rendering, where the GPU's host starts.
         PhoneDisplay display = null;
-        String macPanelSpec = null;
         if (device == Device.PHONE) {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int quality = prefs.getInt(PhoneDisplay.SCALE, 3);
@@ -167,13 +160,6 @@ final class Kernel {
                 cmd.add("--phone-display");
                 cmd.add(display.spec());
             }
-        } else if (device == Device.MAC) {
-            int[] geom = Device.macPanelGeometry(c);
-            macPanelSpec = MacDesktop.panelSpec(geom);
-            cmd.add("--panel");
-            cmd.add(macPanelSpec);
-            cmd.add("--touch-rotate");
-            cmd.add("0");
         }
         java.util.List<String> gpu = safe ? java.util.Collections.emptyList() : Gpu.start(c, home, display, camera);
         boolean cpuDisplay = gpu.isEmpty() || gpu.contains("--gpu-only");
@@ -221,11 +207,8 @@ final class Kernel {
         File ended = new File(home, "ikernel.reboot");
         ended.delete();  // what an earlier system said as it ended
         final int thisBoot = generation;
-        if (device == Device.MAC) decoders.remove("--hevc-decoder");
-        if (device == Device.PHONE || device == Device.MAC) {
-            video = VideoDecoderLink.forBoot(home, !decoders.isEmpty());
-            if (video != null) cmd.addAll(beforeExtra, decoders);
-        }
+        video = VideoDecoderLink.forBoot(home, !decoders.isEmpty());
+        if (video != null) cmd.addAll(beforeExtra, decoders);
         try {
             LogShare.beforeBoot(home);
             process = new ProcessBuilder(cmd)
@@ -240,8 +223,6 @@ final class Kernel {
                 boot.serviceGpu = gpu.contains("--gpu-only");
             }
             ExitReport.watch(c, process);
-            activeMacPanelSpec = macPanelSpec;
-            saveMacPanelSpec(c, macPanelSpec);
             Log.i(TAG, "booted: " + ikernel);
             watchEnd(c.getApplicationContext(), process, ended, thisBoot);
             return State.RUNNING;
@@ -387,14 +368,9 @@ final class Kernel {
         killAll();
         stats = null;
         process = null;
-        activeMacPanelSpec = null;
-        saveMacPanelSpec(c, null);
-        // The processes are ending, not ended: the new device's system starts once the old
-        // one's panel link is gone (its own socket), not beside the old one's last moments.
         long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
         while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
-        Device.select(c, d);
     }
 
     static synchronized void offline(Context c) throws IOException {
@@ -488,58 +464,6 @@ final class Kernel {
         return true;
     }
 
-    /** Restarts macOS with freshly resolved panel geometry when desktop settings change. */
-    static synchronized void restartMac(Context c) {
-        if (Device.current(c) != Device.MAC || !hasFirmware(c)) return;
-        switchTo(c, Device.MAC);
-        boot(c);
-    }
-
-    /** Returns the active macOS panel spec if this process booted macOS and it is still alive. */
-    static String runningMacPanelSpec() {
-        Process p = process;
-        return p != null && p.isAlive() ? activeMacPanelSpec : null;
-    }
-
-    /**
-     * Probes whether macOS is running (in this process or reattached from an earlier app process)
-     * and returns its panel spec, "" if running with unknown geometry, or null if not running.
-     * Performs socket I/O when process is null; call off the main thread.
-     */
-    static synchronized String probeRunningMacPanelSpec(Context c) {
-        if (Device.current(c) != Device.MAC) return null;
-        Process p = process;
-        if (p != null && p.isAlive()) {
-            if (activeMacPanelSpec != null && !activeMacPanelSpec.isEmpty()) return activeMacPanelSpec;
-            return savedMacPanelSpec(c);
-        }
-        if (!panelAnswers(c)) return null;
-        return savedMacPanelSpec(c);
-    }
-
-    private static File macPanelFile(Context c) {
-        return new File(Device.MAC.home(c), "mac-panel");
-    }
-
-    private static String savedMacPanelSpec(Context c) {
-        java.util.List<String> lines = lines(macPanelFile(c));
-        return lines.isEmpty() ? "" : lines.get(0);
-    }
-
-    private static void saveMacPanelSpec(Context c, String spec) {
-        File f = macPanelFile(c);
-        lastMacPanelFile = f;
-        if (spec == null || spec.isEmpty()) {
-            f.delete();
-            return;
-        }
-        try (java.io.FileWriter w = new java.io.FileWriter(f)) {
-            w.write(spec + "\n");
-        } catch (IOException e) {
-            Log.w(TAG, "cannot keep macOS panel geometry", e);
-        }
-    }
-
     /** What the activity on screen does when iOS ends itself (MainActivity). */
     interface EndListener {
         /** Called on no particular thread; the system is off and, for a restart, not yet booted. */
@@ -614,9 +538,6 @@ final class Kernel {
         killAll();
         stats = null;
         process = null;
-        activeMacPanelSpec = null;
-        File f = lastMacPanelFile;
-        if (f != null) f.delete();
     }
 
     /** Powers the current device off and waits for its panel link to go away so the next boot starts fresh. */
@@ -666,9 +587,6 @@ final class Kernel {
 
     /** Default serial number for the current device (matching tools/fwprep/registry.go and macos.go). */
     static String defaultSerial(Context c) {
-        Device d = Device.current(c);
-        if (d == Device.PAD) return DEFAULT_PAD_SERIAL;
-        if (d == Device.MAC) return DEFAULT_MAC_SERIAL;
         return DEFAULT_SERIAL;
     }
 

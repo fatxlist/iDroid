@@ -239,37 +239,6 @@ var phoneAdded = map[string][]kv{
 	},
 }
 
-// What differs on a watch (Watch7,1: S9, board 8): the chip, and a panel at @2x. Set by
-// buildRegistry for the tree it is given. The watch's tree keeps the fuse state its template has:
-// the phone's stands in for an activation a phone needs before SpringBoard shows its Home Screen,
-// and nothing of a watch's boot here was found to need one (its setup is pairing, which the
-// firmware's own ForceNoBuddy leaves out: data.go).
-var watchFills = map[string][]byte{
-	"chip-id":                 u32(0x8310),
-	"board-id":                u32(0x08),
-	"regulatory-model-number": []byte("A2978\x00"),
-}
-var watchAdded = map[string][]kv{
-	"chosen": {{"display-scale", vData(u32(2))}},
-}
-
-// What differs on an iPad (iPad14,1, the iPad mini of the 6th generation, Wi-Fi: the phone's
-// chip on board 4): what iBoot would fill in of its own, and a panel at @2x. Its fuse state
-// is the phone's, for the phone's reason: it has SpringBoard, and an activation to be past.
-var padFills = map[string][]byte{
-	"serial-number":           []byte("F2LXJ0NN0J31\x00"),
-	"mlb-serial-number":       []byte("C07J31000000000AB\x00"),
-	"region-info":             []byte("LL/A\x00"),
-	"model-number":            []byte("MK7M3\x00"),
-	"regulatory-model-number": []byte("A2567\x00"),
-	"board-id":                u32(0x04),
-}
-
-func padAdded() map[string][]kv {
-	chosen := append([]kv{}, phoneAdded["chosen"]...)
-	return map[string][]kv{"chosen": append(chosen, kv{"display-scale", vData(u32(2))})}
-}
-
 var deviceFills map[string][]byte
 var deviceAdded map[string][]kv
 
@@ -377,14 +346,6 @@ func cameraServices(id *ids) []*regNode {
 func buildRegistry(dt *dtNode, camera bool) *regNode {
 	id := &ids{0x100000100}
 	deviceFills, deviceAdded = nil, phoneAdded
-	m, _ := dt.prop("model")
-	watch := strings.HasPrefix(cstr(m), "Watch")
-	if watch {
-		deviceFills, deviceAdded = watchFills, watchAdded
-	}
-	if strings.HasPrefix(cstr(m), "iPad") {
-		deviceFills, deviceAdded = padFills, padAdded()
-	}
 	tree := dtToNodes(dt, id)
 	// Only services the kernel implements (or that are harmless when present) are published:
 	// a published service sends its clients down the hardware path.
@@ -465,12 +426,10 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// and volume buttons, keys of the consumer page.
 	services = append(services, hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}}))
 	services = append(services, hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
-	// The motion sensors: the phone's (a watch's are not fed by anything yet).
-	if !watch {
-		services = append(services, stylusService(id))
-		services = append(services, motionServices(id)...)
-		services = append(services, ringerService(id))
-	}
+	// The motion sensors: the phone's.
+	services = append(services, stylusService(id))
+	services = append(services, motionServices(id)...)
+	services = append(services, ringerService(id))
 
 	services = append(services, batteryService(id))
 
@@ -772,12 +731,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 	if err != nil {
 		return err
 	}
-	var reg *regNode
-	if isMacTree(dt) {
-		reg = buildMacRegistry(dt)
-	} else {
-		reg = buildRegistry(dt, camera)
-	}
+	reg := buildRegistry(dt, camera)
 	return os.WriteFile(out, serializeRegistry(nodeValue(reg)), 0o644)
 }
 
@@ -785,26 +739,8 @@ func makeRegistry(devicetree, out string, camera bool) error {
 // next boot (refreshRegistry).
 const registryVersion = "8\n"
 
-// The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
-// the watches' registries again and leaves the phones' (which keep no tree to make one from
-// where an older fwprep installed them).
-const watchRegistryVersion = "3.2\n"
-
-// The same for macOS roots.
-const macRegistryVersion = "mac-5\n"
-
-// And of an iPad's tree.
-const padRegistryVersion = "2\n"
-
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {
-	if m, _ := dt.prop("model"); strings.HasPrefix(cstr(m), "Watch") {
-		return watchRegistryVersion
-	} else if strings.HasPrefix(cstr(m), "Mac") {
-		return macRegistryVersion
-	} else if strings.HasPrefix(cstr(m), "iPad") {
-		return padRegistryVersion
-	}
 	return registryVersion
 }
 
@@ -879,12 +815,7 @@ func writeRegistry(dir string, dt *dtNode, keepTree []byte) error {
 	if err := writeIdentity(dir, dt); err != nil {
 		return err
 	}
-	var reg *regNode
-	if isMacTree(dt) {
-		reg = buildMacRegistry(dt)
-	} else {
-		reg = buildRegistry(dt, false)
-	}
+	reg := buildRegistry(dt, false)
 	return writeRegistryAndStamp(dir, nodeValue(reg), stampFor(dt))
 }
 

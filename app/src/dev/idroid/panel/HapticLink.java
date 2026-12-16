@@ -41,10 +41,8 @@ final class HapticLink implements Closeable {
     private volatile boolean closed;
     private LocalSocket current;  // guarded by this
 
-    /** Null for macOS (its audio driver has no actuator) or if the socket cannot be made. */
     static HapticLink open(Context c, IntSupplier audioLatencyMs) {
         Device device = Device.current(c);
-        if (device == Device.MAC) return null;
         try {
             return new HapticLink(c, device.home(c), audioLatencyMs);
         } catch (IOException e) {

@@ -200,9 +200,7 @@ final class Installer {
                     return;
                 }
                 boolean newer = installed && bundled && GuestFiles.differs(activity, InstallJobs.HELPER, info.getParentFile());
-                int message = device == Device.PAD
-                        ? (installed ? R.string.helper_remove_pad : R.string.helper_install_pad)
-                        : (installed ? R.string.helper_remove_confirm : R.string.helper_install_confirm);
+                int message = installed ? R.string.helper_remove_confirm : R.string.helper_install_confirm;
                 activity.runOnUiThread(() -> {
                     if (activity.isDestroyed() || activity.isFinishing() || Device.current(activity) != device) return;
                     android.app.AlertDialog.Builder dialog = Dialogs.builder(activity)

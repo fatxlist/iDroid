@@ -247,7 +247,6 @@ int main() {
     symlink("a", p);
 
     // 1. iOS (unsealed): replacing symlink must be visible immediately.
-    darwin::g_macos_ssv = false;
     at("/usr/lib/a", want);
     expect("/usr/lib/link", 0, want);
     at("/usr/lib/link", p);
@@ -256,8 +255,7 @@ int main() {
     at("/usr/lib/b", want);
     expect("/usr/lib/link", 0, want);
 
-    // 2. macOS sealed root: verify resolve_stat returns final metadata and exclusions stay uncached.
-    darwin::g_macos_ssv = true;
+    // 2. Verify resolve_stat returns final metadata.
     struct stat rst{};
     bool have_st = false;
     char host_buf[path::kMax];
@@ -374,7 +372,6 @@ int main() {
     }
 
     // Cleanup temporary trees.
-    darwin::g_macos_ssv = false;
     for (size_t i = 0; i < entries.size(); ++i) {
       unlink((std::string(root) + entries[i].guest).c_str());
       unlink((std::string(root) + "/usr/lib/t" + std::to_string(i)).c_str());

@@ -31,22 +31,7 @@ final class GuestFiles {
 
     static void install(Context c, File root, boolean enableCamera) {
         Device device = Device.current(c);
-        if (device == Device.MAC) {
-            copyCached(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
-            copyCached(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
-            daemonJobs(c, root);
-            timeZone(root, device);
-            registry(c, root);
-            return;
-        }
-        if (!device.ios()) {  // the daemons and the driver are built for iOS
-            // fwprep's part of an update all the same: its daemon lists and the cache's code
-            // patches for a root an older build prepared (iDroid's own jobs it leaves out there).
-            daemonJobs(c, root);
-            registry(c, root);
-            return;
-        }
-        if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
+        MicLink.prepare(c, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobs(c, root);
@@ -108,9 +93,6 @@ final class GuestFiles {
         }
         String target = "/var/db/timezone/zoneinfo/" + zone;
         setTimeZoneLink(new File(root, "private/var/db/timezone/localtime"), target);
-        // macOS seeds /etc/localtime as a separate link directly to US/Pacific.
-        // The menu bar and date read that link even when the one above is current.
-        if (device == Device.MAC) setTimeZoneLink(new File(root, "private/etc/localtime"), target);
     }
 
     private static void setTimeZoneLink(File link, String target) {

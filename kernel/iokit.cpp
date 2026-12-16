@@ -588,13 +588,6 @@ void add_virtual_services() {
   hid.chain = {"IOHIDResource", "IOService", "IORegistryEntry", "OSObject"};
   publish(std::move(hid));
 
-  if (identity::mac()) {
-    Node disk;
-    disk.name = disk.cls = "IOBlockStorageDriver";
-    disk.chain = {"IOBlockStorageDriver", "IOService", "IORegistryEntry", "OSObject"};
-    publish(std::move(disk));
-  }
-
   // Metal looks up the guest driver bundle on an IOAcceleratorES service.
   if (!gpu::present()) return;
   auto str = [](const char* s) {
@@ -951,21 +944,6 @@ void sync_display_timing() {
         set_prop(*va, "PreciseSyncRate", make_num(rate16, 32));
       }
       set_prop(n.props, "IOMFBDisplayRefresh", make_num(hz, 32));
-    }
-    if (identity::mac()) {
-      Value layers;
-      layers.t = Value::kDict;
-      set_prop(layers, "MaxNumLayers", make_num(2, 32));
-      Value ffr;
-      ffr.t = Value::kBool;
-      ffr.b = false;
-      set_prop(layers, "FullFrameRequired", std::move(ffr));
-      set_prop(n.props, "IOMFBNumLayers", std::move(layers));
-      Value tval;
-      tval.t = Value::kBool;
-      tval.b = true;
-      set_prop(n.props, "IOMFBRGBMultiPlaneSupportKey", tval);
-      set_prop(n.props, "IOMFBRGBSupportsCursorOnSCLregionKey", tval);
     }
   }
 }
@@ -2553,7 +2531,6 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   if (phase == 0) f.from_edge = f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY;
   if (phase == 3) change |= kCancel;
   if (f.from_edge) change |= kFromEdgeTip;
-  const bool mac = identity::mac();
 
   struct Element {
     HidEventHeader h;
@@ -2570,25 +2547,15 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   hand.size = sizeof hand;
   hand.type = kDigitizer;
   // IOHIDEventOptionIsCollection (IOHIDFamily's IOHIDEventTypes.h, also observed
-  // by setting DigitizerCollection in macOS 26B131). Without it, macOS uses the
-  // parent as a single contact and ignores the identities of its finger children.
-  constexpr uint32_t kOptCollection = 1u << 1;
   hand.transducer_type = kHand;
   hand.event_mask = change & ~kFromEdgeTip;
   unsigned active = 0;
-  double sum_x = 0, sum_y = 0;
   uint32_t n = 1;
   for (uint32_t k = 0; k < 5; ++k) {
     auto& g = g_fingers[k];
     bool changed = k == finger;
     if (!g.down && !changed) continue;
-    if (g.down) {
-      ++active;
-      if (mac) {
-        sum_x += g.x;
-        sum_y += g.y;
-      }
-    }
+    if (g.down) ++active;
     HidDigitizerEventData e{};
     e.size = sizeof e;
     e.type = kDigitizer;
@@ -2609,9 +2576,9 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
     q[n++].e = e;
   }
   head.options = kHidOptAbsolute | (active ? kOptRange | kOptTouch : 0);
-  hand.options = head.options | kOptDisplayIntegrated | (mac ? kOptCollection : 0);
-  hand.x = mac && active ? sum_x / active : f.x;
-  hand.y = mac && active ? sum_y / active : f.y;
+  hand.options = head.options | kOptDisplayIntegrated;
+  hand.x = f.x;
+  hand.y = f.y;
   q[0].h = head;
   q[0].e = hand;
   for (uint32_t k = 0; k < n; ++k) q[k].h.event_count = n;
@@ -4136,7 +4103,6 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           hostlink::power(on);
           if (!on) {
             swaps_blank();
-            if (identity::mac()) hostlink::cursor_pos(0, 0, 0, 0, kPanelWidth, kPanelHeight, false);
           }
         } else if (selector == 18 && scalar_out >= 1) {  // IsMainDisplay
           // The virtual framebuffer drives the sole built-in panel.
@@ -4207,22 +4173,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                             t ? (static_cast<long long>(t) - now) * 1000000 / static_cast<long long>(commpage::kFrequency) : 0);
             logf("frame info: swap %u given with timestamps (us from now):%s", ids[0], line);
           }
-          const bool mac = identity::mac();
-          constexpr uint32_t kCursorLayer = 1u << 1;
-          uint32_t active_mask = 0;
-          if (mac && inband.size() >= 0x150 + delta) {
-            memcpy(&active_mask, inband.data() + 0x14c + delta, sizeof active_mask);
-          }
-          // A cursor-only update can still name the previous desktop surface. Leave it
-          // on screen instead of submitting another present for it. Keep the existing
-          // surface selection for other masks, including requests without a mask.
-          const bool cursor_only = active_mask == kCursorLayer;
           Swap swap;
           swap.id = ids[0];
           swap.requested = delta ? 0 : stamps[0];
-          for (int l = 1; !cursor_only && l <= 4 && !swap.surface; ++l) {
+          for (int l = 1; l <= 4 && !swap.surface; ++l) {
             if (!ids[l]) continue;
-            if (mac && l == 2) continue;
             if (l > 1) {
               // Skip small overlay/cursor layers so they do not replace the primary scanout surface.
               iosurface::Props lay;

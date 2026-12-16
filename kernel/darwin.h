@@ -99,12 +99,5 @@ int app_bundle_denies_rename(const char* from, const char* to, uint32_t euid, ui
 // BSD file flags (chflags/fchflags, e.g. UF_DATAVAULT), persisted in user.idroid.flags.
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow = true);
 uint32_t get_guest_flags(const char* host_path, int fd, bool follow = true);
-// True when running a macOS guest whose immutable System trees carry SF_RESTRICTED.
-extern bool g_macos_ssv;
-// True when a guest path, host path, or open fd targets the read-only sealed macOS System
-// volume (/System outside /System/Volumes/Data, /usr, /bin, /sbin).
-bool is_macos_sealed_guest_path(const char* guest_path);
-bool is_macos_sealed_host_path(const char* host_path);
-bool is_macos_sealed_fd(int fd);
 
 }

@@ -27,12 +27,8 @@ unsigned display_scale();
 
 // Read once a process, from the root set at start.
 const Identity& get();
-// Whether the root is a phone's (the firmware iDroid was made for), a watch's, or a Mac's.
-bool phone();
-bool watch();
-bool mac();
-// Whether the root's system is iOS, a phone's or an iPad's (iPadOS): what the two have in
-// common and a watch's has not (launchd's personas).
-bool ios();
+// Always true: specialized for iPhone (iOS) only.
+inline bool phone() { return true; }
+inline bool ios() { return true; }
 
 }  // namespace idroid::identity

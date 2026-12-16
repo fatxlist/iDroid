@@ -217,8 +217,8 @@ public final class DownloadService extends Service {
                 new Intent(this, DownloadService.class).setAction(PAUSE), PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)
-                .setContentTitle(Device.current(this).words(getString(cleaning ? R.string.firmware_title
-                        : install || localRun ? R.string.notification_title_install : R.string.notification_title)))
+                .setContentTitle(getString(cleaning ? R.string.firmware_title
+                        : install || localRun ? R.string.notification_title_install : R.string.notification_title))
                 .setContentText(text)
                 .setProgress(1000, permille, cleaning)
                 .setOngoing(true)

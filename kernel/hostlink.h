@@ -100,8 +100,6 @@
 
 namespace idroid::hostlink {
 
-inline constexpr int kDefaultPort = 27042;
-extern int g_port;        // --panel-port; 0: no socket
 extern const char* g_panel_socket;  // --panel-socket: the panel's Unix socket, or nullptr
 extern const char* g_audio_socket;  // --audio-socket: the speaker's Unix socket, or nullptr
 extern int g_refresh_hz;  // --refresh: the panel's refresh rate
@@ -195,9 +193,6 @@ void set_scanout(bool (*lock)(Picture*), void (*unlock)());
 // The picture changed. `shown_by_host`: the GPU's host shows this one itself, so only a client
 // that takes those too reads it.
 void changed(bool shown_by_host = false);
-void cursor_image(uint32_t width, uint32_t height, const uint8_t* rgba);
-void cursor_pos(int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t panel_w, uint32_t panel_h,
-                bool visible);
 
 // Opens the speaker (kAudioDevice in devfs): the descriptor the guest writes to, with
 // O_CLOEXEC if asked. Writes never wait. -1 with errno on failure.

@@ -722,37 +722,6 @@ func jobCmd(args []string) error {
 		usage()
 	}
 	// macOS has its own offline launchd pruning (pruneMacLaunchd) and no iOS guest daemons,
-	// so `fwprep job` refreshes macOS launchd pruning, shared-cache patches, the DNS bridge
-	// job (after cache repairs, which may re-prune launchd from .orig), and the login
-	// background and password hint for older roots.
-	if isMac(*root) {
-		if err := refreshMacLaunchd(*root); err != nil {
-			return err
-		}
-		if err := refreshMacCachePatches(*root); err != nil {
-			return err
-		}
-		if err := ensureMacDNSJob(*root); err != nil {
-			return err
-		}
-		if err := ensureMacDisplayOverride(*root); err != nil {
-			return err
-		}
-		// Like Wi-Fi on iOS: a damaged preferences file must not stop the boot.
-		if err := syncMacEthernet(*root); err != nil {
-			fmt.Fprintf(os.Stderr, "fwprep: cannot set macOS's Ethernet address: %v\n", err)
-		}
-		if err := preferMacLoginJPEG(*root); err != nil {
-			return err
-		}
-		if err := refreshMacLoginHint(*root); err != nil {
-			return err
-		}
-		if err := refreshMacSetuidModes(*root); err != nil {
-			return err
-		}
-		return refreshMacDefaultWallpaper(*root)
-	}
 	// A root prepared by an older fwprep gets this one's daemon lists without a firmware
 	// install. The disabled overrides first, then the cache, which is made again from .orig
 	// with iDroid's jobs in it and stamped only once written (pruneLaunchdCache does nothing
@@ -760,7 +729,7 @@ func jobCmd(args []string) error {
 	if err := stageSystemApps(*root); err != nil {
 		return err
 	}
-	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root)); err != nil {
+	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), false); err != nil {
 		return err
 	}
 	if err := pruneLaunchdCache(*root); err != nil {
@@ -769,10 +738,7 @@ func jobCmd(args []string) error {
 	if err := refreshCachePatches(*root); err != nil {
 		return err
 	}
-	if err := refreshSoftPacga(*root, pacgaByCore); err != nil {
-		return err
-	}
-	if !isWatch(*root) {
+	{
 		// Wi-Fi registration can retry next boot. A damaged preferences
 		// file must not prevent DNS registration or the CPU overlay refresh.
 		if err := syncWifiService(*root, true); err != nil {

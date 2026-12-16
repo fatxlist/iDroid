@@ -557,10 +557,6 @@ func dataCmd(args []string) error {
 	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}
-	if b, err := os.ReadFile(filepath.Join(*root, "System/Library/CoreServices/SystemVersion.plist")); err == nil &&
-		bytes.Contains(b, []byte("macOS")) {
-		return prepareMacOSData(*root)
-	}
 	if *ikernel == "" {
 		usage()
 	}

@@ -10,14 +10,10 @@ namespace idroid::vm {
 
 inline constexpr uint64_t kPage = 0x4000;
 inline constexpr uint64_t kGuestLo = 0x100000000ull;    // 4 GiB: end of __PAGEZERO
-// WebKit needs a contiguous 32 GiB mmap for Gigacage on iOS, and a 128 GiB mmap
-// (trimmed to a 64 GiB-aligned 64 GiB region) on macOS. The fixed 34–50 GiB
+// WebKit needs a contiguous 32 GiB mmap for Gigacage on iOS. The fixed 34–50 GiB
 // reservation splits the address space below the commpages.
-inline constexpr uint64_t kGuestHiDefault = 0x1800000000ull;  // 96 GiB (iOS/watchOS/iPadOS)
-inline constexpr uint64_t kGuestHiMac = 0x3000000000ull;      // 192 GiB (macOS: 128 GiB above commpages)
-inline constexpr uint64_t kGuestHiMax = kGuestHiMac;
-inline uint64_t g_guest_hi = kGuestHiDefault;
-inline uint64_t guest_hi() { return g_guest_hi; }
+inline constexpr uint64_t kGuestHiDefault = 0x1800000000ull;  // 96 GiB (iOS)
+inline constexpr uint64_t guest_hi() { return kGuestHiDefault; }
 inline constexpr uint64_t kSharedRegionBase = 0x180000000ull;
 inline constexpr uint64_t kCommpage = 0xFFFFFC000ull;
 inline constexpr uint64_t kCommpageRo = 0xFFFFF4000ull;

@@ -202,22 +202,6 @@ void changed(bool) {
   ++g_changed_calls;
   if (g_changed_hook) g_changed_hook();
 }
-void cursor_image(uint32_t w, uint32_t h, const uint8_t* rgba) {
-  ++g_cursor_rec.img_calls;
-  g_cursor_rec.img_w = w;
-  g_cursor_rec.img_h = h;
-  if (rgba) memcpy(g_cursor_rec.img_px0, rgba, 4);
-}
-void cursor_pos(int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t pw, uint32_t ph, bool vis) {
-  ++g_cursor_rec.pos_calls;
-  g_cursor_rec.x = x;
-  g_cursor_rec.y = y;
-  g_cursor_rec.w = w;
-  g_cursor_rec.h = h;
-  g_cursor_rec.pw = pw;
-  g_cursor_rec.ph = ph;
-  g_cursor_rec.visible = vis;
-}
 }  // namespace hostlink
 
 namespace battery {
@@ -1243,43 +1227,6 @@ int main() {
     return ask(2865, static_cast<uint32_t>(fb_conn), req, nullptr, mig::Kobj::kIoConnect);
   };
 
-  const uint32_t c_ids[5] = {1, 0, 9, 0, 0};
-  const int32_t c_dst1[4] = {100, 200, 128, 128};
-  expect("SwapEnd cursor-only (no --panel)", sendSwap(c_ids, c_dst1, 2), 0);
-  expect("cursor-only swap skipped present", g_changed_calls, 0);
-  expect("cursor_image called once", g_cursor_rec.img_calls, 1);
-  expect("cursor width", static_cast<int32_t>(g_cursor_rec.img_w), 128);
-  expect("cursor pixel BGRA->RGBA",
-         (g_cursor_rec.img_px0[0] == 0x33 && g_cursor_rec.img_px0[1] == 0x22 &&
-          g_cursor_rec.img_px0[2] == 0x11 && g_cursor_rec.img_px0[3] == 0x44) ? 1 : 0,
-         1);
-  expect("cursor_pos x", g_cursor_rec.x, 100);
-  expect("cursor_pos y", g_cursor_rec.y, 200);
-  expect("cursor_pos fallback panel width", static_cast<int32_t>(g_cursor_rec.pw), 1170);
-  expect("cursor_pos visible", g_cursor_rec.visible ? 1 : 0, 1);
-
-  const uint32_t d_ids[5] = {2, 7, 0, 0, 0};
-  const int32_t zero_dst[4] = {0, 0, 0, 0};
-  expect("SwapEnd desktop-only preserves cursor", sendSwap(d_ids, zero_dst, 1), 0);
-  expect("desktop swap ran present", g_changed_calls, 1);
-  expect("cursor still visible after desktop swap", g_cursor_rec.visible ? 1 : 0, 1);
-
-  const uint32_t move_ids[5] = {3, 7, 9, 0, 0};
-  const int32_t c_dst2[4] = {120, 210, 128, 128};
-  expect("SwapEnd cursor move with retained desktop ID", sendSwap(move_ids, c_dst2, 2), 0);
-  expect("cursor move did not re-present desktop", g_changed_calls, 1);
-  expect("cursor_image hashed skip", g_cursor_rec.img_calls, 1);
-  expect("cursor_pos updated x", g_cursor_rec.x, 120);
-
-  const uint32_t both_ids[5] = {4, 7, 9, 0, 0};
-  expect("SwapEnd desktop and cursor", sendSwap(both_ids, c_dst1, 3), 0);
-  expect("combined swap presented desktop", g_changed_calls, 2);
-  expect("combined swap moved cursor", g_cursor_rec.x, 100);
-
-  const uint32_t h_ids[5] = {5, 7, 0, 0, 0};
-  expect("SwapEnd cursor hide", sendSwap(h_ids, zero_dst, 2), 0);
-  expect("cursor hide did not re-present desktop", g_changed_calls, 2);
-  expect("cursor hidden", g_cursor_rec.visible ? 1 : 0, 0);
   // Isolate the undrained queue. Each eventless desktop swap needs one reference
   // while it waits, even if its state is short or only another layer was pinned.
   pid_t child = fork();

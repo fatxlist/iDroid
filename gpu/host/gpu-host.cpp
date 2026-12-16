@@ -3924,44 +3924,6 @@ static void exit_on_sigterm() {
   }).detach();
 }
 
-// --driver DIR: Vulkan through the driver in DIR (libvulkan_freedreno.so, Mesa's Turnip) in
-// place of the device's own, where that is below metal2vulkan's floor. libidroid_vulkan.so
-// beside this program (vulkan_shim.c) is then the Vulkan loader the library opens: its soname is
-// libvulkan.so.1, the first name metal2vulkan's runtime opens, so loaded here first it is the
-// one the library finds; it opens the system's loader through libadrenotools, which has that
-// loader take the driver in DIR. The library's compile helpers, processes of their own that
-// open a device too, preload it (LD_PRELOAD), so they compile with the same driver.
-//
-// --adapt: the same shim, with or without --driver, answering through its Vulkan 1.3 adapter
-// (vulkan_adapt.c): a 1.1 or 1.2 driver (Mali-G78's r38p0 on the Exynos 2100, 1.1) is shown
-// to the runtime as a 1.3 driver, with what 1.3 made core done through its extensions or by the
-// adapter.
-static bool use_driver(const char* dir, bool adapt) {
-  char exe[4096];
-  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-  if (n <= 0) return false;
-  exe[n] = 0;
-  const char* slash = strrchr(exe, '/');
-  if (!slash) return false;
-  std::string here(exe, slash - exe + 1);
-  std::string shim = here + "libidroid_vulkan.so";
-  std::string driver(dir ? dir : "");
-  if (dir) {
-    if (driver.empty() || driver.back() != '/') driver += '/';
-    setenv("IDROID_VULKAN_DRIVER_DIR", driver.c_str(), 1);
-    setenv("IDROID_VULKAN_HOOK_DIR", here.c_str(), 1);
-  }
-  if (adapt) setenv("IDROID_VULKAN_ADAPT", "1", 1);
-  setenv("LD_PRELOAD", shim.c_str(), 1);
-  if (!dlopen(shim.c_str(), RTLD_NOW | RTLD_GLOBAL)) {
-    fprintf(stderr, "gpu-host: %s: %s\n", dir ? "--driver" : "--adapt", dlerror());
-    return false;
-  }
-  if (dir) fprintf(stderr, "gpu-host: Vulkan through the driver in %s\n", driver.c_str());
-  if (adapt) fprintf(stderr, "gpu-host: Vulkan through the 1.3 adapter\n");
-  return true;
-}
-
 // Standalone native processes do not inherit Zygote's Binder thread pool, so Android's
 // BackendUnifiedServiceManager refuses to cache AIDL proxies (SurfaceFlinger, IAllocator,
 // vendor perf/QSPM HALs) and linkToDeath cannot deliver notifications. Keep the handle
@@ -3980,8 +3942,6 @@ int main(int argc, char** argv) {
   exit_on_sigterm();
   int arg = 1;
   const char* relay = nullptr;
-  const char* driver = nullptr;
-  bool adapt = false;
   uint32_t mode_width = 1170, mode_height = 2532;
   uint64_t surface_ram_mib = 1024;
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
@@ -4009,10 +3969,6 @@ int main(int argc, char** argv) {
       *value = 0;
       setenv(pair, value + 1, 1);
       free(pair);
-    } else if (!strcmp(argv[arg], "--driver") && arg + 1 < argc) {
-      driver = argv[++arg];
-    } else if (!strcmp(argv[arg], "--adapt")) {
-      adapt = true;
     } else if (!strcmp(argv[arg], "--no-batch")) {
       g_batch = false;
     } else if (!strcmp(argv[arg], "--no-frame-hint")) {
@@ -4024,7 +3980,7 @@ int main(int argc, char** argv) {
   if (argc - arg != 1) {
     fprintf(stderr,
             "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
-            "                [--no-frame-hint] [--driver DIR] [--adapt] SOCKET\n"
+            "                [--no-frame-hint] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
@@ -4037,15 +3993,11 @@ int main(int argc, char** argv) {
             "  --no-batch       the bundle's creates and destroys one a call, not held and sent together\n"
             "  --no-frame-hint  no performance hint session of this process's threads, which each frame's\n"
             "                   time from its swap to the window's picture is reported to (frame_hint.hpp)\n"
-            "  --driver DIR     Vulkan through the driver in DIR (libvulkan_freedreno.so) in place of the\n"
-            "                   device's own, by libidroid_vulkan.so beside this program\n"
-            "  --adapt          show Vulkan 1.1 and 1.2 drivers to the runtime as 1.3\n"
             "  --display RELAY  the panel's pictures go to the app as the GPU's buffers; RELAY is the\n"
             "                   command that runs the display link's relay as the app's user\n");
     return 2;
   }
   const char* path = argv[arg];
-  if ((driver || adapt) && !use_driver(driver, adapt)) return 1;
   signal(SIGPIPE, SIG_IGN);
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;

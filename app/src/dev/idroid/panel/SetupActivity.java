@@ -131,7 +131,6 @@ public final class SetupActivity extends Activity {
         else if (DownloadService.running() || getIntent().getBooleanExtra(FIRMWARE_STEP, false)) step = Step.FIRMWARE;
         else if (Kernel.hasFirmware(this) && Setup.phantom(this) == Setup.Phantom.ON) step = Step.BACKGROUND;
         else if (bootRefused()) step = Step.GPU;
-        else if (Setup.needsMacGuide(this)) step = Step.FIRST_BOOT;
         UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
     }
 
@@ -249,7 +248,7 @@ public final class SetupActivity extends Activity {
         TextView choose = text(body, getString(R.string.welcome_choose), 13, GREY);
         choose.setPadding(0, dp(4), 0, 0);
         Device current = Device.current(this);
-        for (Device d : Device.listed()) deviceRow(d, d == current);
+        deviceRow(current, true);
         // What Start leads to and under whose license (each row says how much it downloads).
         text(body, getText(R.string.welcome_note), 13, GREY);
         // Until the switch is made the app is still the device before: Start waits for it, or
@@ -537,8 +536,8 @@ public final class SetupActivity extends Activity {
             next.setEnabled(false);
             return;
         }
-        int appsMsg = Device.current(this) == Device.WATCH ? R.string.gpu_apps : R.string.gpu_apps_device;
-        int servicesMsg = Device.current(this) == Device.PAD ? R.string.gpu_pad_services : R.string.gpu_services;
+        int appsMsg = R.string.gpu_apps_device;
+        int servicesMsg = R.string.gpu_services;
         // A device whose GPU cannot draw for iOS is not supported: the guide ends here, with
         // what the host said for a report of the GPU, unless CPU rendering is chosen.
         boolean blocked = (gpu.cpuRendering() || bootRefused()) && !allowed;
@@ -844,8 +843,7 @@ public final class SetupActivity extends Activity {
 
     private void firstBoot() {
         title.setText(words(getText(R.string.first_boot_title)));
-        boolean mac = Device.current(this) == Device.MAC;
-        text(body, getText(mac ? R.string.first_boot_body_mac : R.string.first_boot_body), 16, WHITE);
+        text(body, getText(R.string.first_boot_body), 16, WHITE);
         boolean firmware = Kernel.hasFirmware(this);
         if (!firmware) text(body, getString(R.string.first_boot_no_firmware), 15, RED);
         next.setText(words(getText(R.string.first_boot_start)));
@@ -875,9 +873,8 @@ public final class SetupActivity extends Activity {
         return ui.wrap(top);
     }
 
-    /** The guide's words, for the device the app is now (Device.words). */
     private CharSequence words(CharSequence s) {
-        return ui.words(s);
+        return s;
     }
 
     private TextView text(LinearLayout parent, CharSequence s, float sp, int color) {

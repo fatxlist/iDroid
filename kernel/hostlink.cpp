@@ -43,7 +43,6 @@
 namespace idroid::hostlink {
 
 static pid_t g_audio_owner = 0;  // the process that opened the speaker (audiomxd)
-int g_port = kDefaultPort;
 const char* g_panel_socket = nullptr;
 const char* g_audio_socket = nullptr;
 int g_refresh_hz = 60;
@@ -52,8 +51,8 @@ void ensure_brightness_watch();
 
 namespace {
 
-// Whether there is a panel link at all: a TCP port or a Unix socket.
-bool served() { return g_port > 0 || g_panel_socket; }
+// Whether there is a panel link at all: a Unix socket.
+bool served() { return g_panel_socket != nullptr; }
 
 // A Unix socket's client is one of the app's processes: its user is ikernel's. Only those
 // can reach the socket in the app's private directory; this says so of each connection.
@@ -67,8 +66,6 @@ int listen_unix(const char* path, const char* name, int backlog = 1);
 
 constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
 constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
-constexpr uint32_t kCursorImageMagic = 0x42434449;  // 'IDCB'
-constexpr uint32_t kCursorPosMagic = 0x50434449;  // 'IDCP'
 constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
 constexpr uint32_t kTrackpadMagic = 0x50544449;  // 'IDTP'
 constexpr uint32_t kPointerMagic = 0x54504449;  // 'IDPT'
@@ -76,7 +73,6 @@ constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
 constexpr uint32_t kWheelMagic = 0x52434449;  // 'IDCR'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
-constexpr uint32_t kCursorOptInMagic = 0x55434449;  // 'IDCU'
 constexpr uint32_t kSensorRateMagic = 0x52534449;  // 'IDSR'
 constexpr uint32_t kSensorMagic = 0x4e534449;      // 'IDSN'
 constexpr uint32_t kStylusAttrMagic = 0x41504449;    // 'IDPA'
@@ -102,17 +98,11 @@ BrightnessShared* g_brightness_shm = nullptr;
 // watcher to copy shm into that process's g_brightness and wake its g_cond.
 std::atomic<bool> g_brightness_watch_started{false};
 uint32_t g_sensor_us[kSensors + 1] = {};  // by Sensor: how often iOS wants its samples, 0 none (under g_lock)
-uint32_t g_cursor_img_seq = 0;  // under g_lock
-uint32_t g_cursor_w = 0, g_cursor_h = 0;  // under g_lock
-std::vector<uint8_t> g_cursor_rgba;  // under g_lock
-uint32_t g_cursor_pos_seq = 0;  // under g_lock
-uint32_t g_cursor_pos_hdr[3] = {};  // under g_lock
-// A client of the panel link: the app that shows the panel, a tool beside it (tools/panel.py).
+// A client of the panel link: the app that shows the panel.
 struct PanelClient {
   int fd;
   bool gone = false;  // its connection ended (under g_lock)
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
-  bool wants_cursor = false;  // opted into 'IDCB'/'IDCP' via 'IDCU' (under g_lock)
 };
 std::atomic<InputSink> g_sink{nullptr};
 std::atomic<bool> g_started{false};
@@ -197,12 +187,6 @@ void* touch_main(void* arg) {
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;
-      pthread_mutex_unlock(&g_lock);
-      continue;
-    } else if (magic == kCursorOptInMagic) {
-      pthread_mutex_lock(&g_lock);
-      client->wants_cursor = w[0] != 0;
-      pthread_cond_broadcast(&g_cond);
       pthread_mutex_unlock(&g_lock);
       continue;
     } else {
@@ -319,8 +303,6 @@ void* serve_client(void* arg) {
   int sent_power = -1;
   uint32_t sent_brightness = 0;
   uint32_t sent_sensor_us[kSensors + 1] = {};  // a new client samples nothing
-  uint32_t sent_cursor_img = 0;
-  uint32_t sent_cursor_pos = 0;
   auto sensor_changed = [&]() {
     for (int s = 1; s <= kSensors; ++s)
       if (sent_sensor_us[s] != g_sensor_us[s]) return s;
@@ -328,23 +310,16 @@ void* serve_client(void* arg) {
   };
   while (true) {
     uint32_t hdr[4] = {};
-    std::vector<uint8_t> cursor_copy;
     bool gone = false;
     bool power_changed = false;
     int sensor = 0;
-    bool cursor_img = false;
-    bool cursor_pos_changed = false;
 
     pthread_mutex_lock(&g_lock);
     while (true) {
       gone = client.gone;
       power_changed = !gone && (sent_power != g_power || sent_brightness != g_brightness);
       sensor = (gone || power_changed) ? 0 : sensor_changed();
-      cursor_img = !gone && !power_changed && !sensor && client.wants_cursor &&
-                   g_cursor_img_seq != 0 && sent_cursor_img != g_cursor_img_seq;
-      cursor_pos_changed = !gone && !power_changed && !sensor && !cursor_img &&
-                           client.wants_cursor && sent_cursor_pos != g_cursor_pos_seq;
-      if (gone || power_changed || sensor || cursor_img || cursor_pos_changed) break;
+      if (gone || power_changed || sensor) break;
 
       if (g_changes == seen) {
         pthread_cond_wait(&g_cond, &g_lock);
@@ -381,30 +356,11 @@ void* serve_client(void* arg) {
       hdr[0] = kSensorRateMagic;
       hdr[1] = static_cast<uint32_t>(sensor);
       hdr[2] = g_sensor_us[sensor];
-    } else if (cursor_img) {
-      sent_cursor_img = g_cursor_img_seq;
-      hdr[0] = kCursorImageMagic;
-      hdr[1] = g_cursor_w;
-      hdr[2] = g_cursor_h;
-      hdr[3] = sent_cursor_img;
-      cursor_copy = g_cursor_rgba;
-    } else if (cursor_pos_changed) {
-      sent_cursor_pos = g_cursor_pos_seq;
-      hdr[0] = kCursorPosMagic;
-      hdr[1] = g_cursor_pos_hdr[0];
-      hdr[2] = g_cursor_pos_hdr[1];
-      hdr[3] = g_cursor_pos_hdr[2];
     }
     pthread_mutex_unlock(&g_lock);
     if (gone) break;
-    if (power_changed || sensor || cursor_pos_changed) {
+    if (power_changed || sensor) {
       if (!write_all(fd, hdr, sizeof hdr)) break;
-      continue;
-    }
-    if (cursor_img) {
-      if (!write_all(fd, hdr, sizeof hdr) ||
-          (!cursor_copy.empty() && !write_all(fd, cursor_copy.data(), cursor_copy.size())))
-        break;
       continue;
     }
     scanned_at = now_ms();
@@ -478,7 +434,7 @@ int accept_link(int ls, bool unix_socket) {
 void* listen_main(void*) {
   const int ls_unix = g_panel_socket ? listen_unix(g_panel_socket, "panel", 4) : -1;
   if (ls_unix >= 0) logf("ikernel: panel link on %s", g_panel_socket);
-  const int ls_tcp = g_port > 0 ? listen_tcp(g_port, 4, "panel") : -1;
+  const int ls_tcp = -1;
   if (ls_unix < 0 && ls_tcp < 0) return nullptr;
   while (true) {
     // Watcher startup is independent of g_started: a failed create must retry even
@@ -944,7 +900,7 @@ void* audio_main(void* arg) {
   const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
   const int ls_unix = g_audio_socket ? listen_unix(g_audio_socket, "audio") : -1;
   if (ls_unix >= 0) logf("ikernel: audio link on %s", g_audio_socket);
-  const int ls_tcp = g_port > 0 ? listen_tcp(g_port + 1, 1, "audio") : -1;
+  const int ls_tcp = -1;
   uint32_t format[4] = {};      // the driver's first record; format[0] == 0: not seen yet
   size_t may_lag = 0;           // bytes a client may be behind before it loses cycles (200 ms)
   int client = -1;
@@ -1722,44 +1678,6 @@ void changed(bool shown_by_host) {
   ++g_changes;
   if (shown_by_host) ++g_host_changes;
   pthread_cond_broadcast(&g_cond);
-  pthread_mutex_unlock(&g_lock);
-}
-
-void cursor_image(uint32_t width, uint32_t height, const uint8_t* rgba) {
-  if (!served() || !width || !height || width > 1024 || height > 1024 || !rgba) return;
-  start();
-  const size_t bytes = static_cast<size_t>(width) * height * 4;
-  pthread_mutex_lock(&g_lock);
-  g_cursor_w = width;
-  g_cursor_h = height;
-  g_cursor_rgba.assign(rgba, rgba + bytes);
-  ++g_cursor_img_seq;
-  pthread_cond_broadcast(&g_cond);
-  pthread_mutex_unlock(&g_lock);
-}
-
-void cursor_pos(int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t panel_w, uint32_t panel_h,
-                bool visible) {
-  if (!served()) return;
-  start();
-  auto clamp_i16 = [](int32_t v) -> uint32_t {
-    if (v < -32768) v = -32768;
-    if (v > 32767) v = 32767;
-    return static_cast<uint16_t>(static_cast<int16_t>(v));
-  };
-  const uint32_t h0 = clamp_i16(x) | (clamp_i16(y) << 16);
-  const uint32_t h1 = visible ? ((w & 0xFFFFu) | ((h & 0xFFFFu) << 16)) : 0u;
-  const uint32_t h2 = (visible ? 0x80000000u : 0u) | (panel_w & 0xFFFFu) | ((panel_h & 0x7FFFu) << 16);
-  pthread_mutex_lock(&g_lock);
-  const bool same = g_cursor_pos_seq != 0 &&
-                    g_cursor_pos_hdr[0] == h0 && g_cursor_pos_hdr[1] == h1 && g_cursor_pos_hdr[2] == h2;
-  if (!same) {
-    g_cursor_pos_hdr[0] = h0;
-    g_cursor_pos_hdr[1] = h1;
-    g_cursor_pos_hdr[2] = h2;
-    ++g_cursor_pos_seq;
-    pthread_cond_broadcast(&g_cond);
-  }
   pthread_mutex_unlock(&g_lock);
 }
 

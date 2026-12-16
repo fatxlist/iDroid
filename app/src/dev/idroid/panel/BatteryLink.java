@@ -189,14 +189,6 @@ final class BatteryLink {
                     if (!fresh.contains(e.getKey())) continue;
                     if (e.getKey() == LocationLink.MAGIC && !ios) continue;
                     byte[] record = e.getValue();
-                    if (e.getKey() == MAGIC && device == Device.WATCH && !watchOnCharger(app)) {
-                        // Keep the cached Android reading intact for the next device.
-                        record = record.clone();
-                        ByteBuffer b = ByteBuffer.wrap(record).order(ByteOrder.LITTLE_ENDIAN);
-                        b.putInt(8, BatteryManager.BATTERY_STATUS_DISCHARGING);
-                        b.putInt(12, 0); // unplugged
-                        b.putInt(28, -Math.abs(b.getInt(28))); // current flows out
-                    }
                     reports.write(record, 0, record.length);
                 }
                 fresh.clear();

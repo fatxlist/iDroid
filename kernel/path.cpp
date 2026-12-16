@@ -330,8 +330,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     pos = end;
     if (last && !follow_last) break;
     // A lookup that may pass through no link is left to the walk below, which answers it.
-    const bool cacheable = !prefixed && !no_link_anywhere && darwin::is_macos_sealed_guest_path(out) &&
-                           is_cacheable_system_prefix(out, olen);
+    const bool cacheable = false;
     uint64_t ch = 0;
     ssize_t ln = 0;
     if (cacheable) {

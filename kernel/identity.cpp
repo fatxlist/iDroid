@@ -68,7 +68,6 @@ const Identity& get() {
 unsigned display_scale() { return g_scale; }
 
 bool configure_display(const char* spec) {
-  if (!phone()) return false;
   // PhoneDisplay rounds to even points from the stock aspect through 21:9.
   unsigned w, h, scale;
   if (sscanf(spec, "%4ux%4u@%1u", &w, &h, &scale) != 3) return false;
@@ -87,11 +86,5 @@ bool configure_display(const char* spec) {
   }
   return false;
 }
-
-bool phone() { return strncmp(get().machine, "iPhone", 6) == 0; }
-bool watch() { return strncmp(get().machine, "Watch", 5) == 0; }
-bool mac() { return strncmp(get().machine, "Mac", 3) == 0; }
-
-bool ios() { return phone() || strncmp(get().machine, "iPad", 4) == 0; }
 
 }  // namespace idroid::identity

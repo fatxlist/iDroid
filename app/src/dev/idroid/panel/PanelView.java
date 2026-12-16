@@ -89,8 +89,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * this screen's width to it (the case and the crown take the rest): twice on a phone, so
      * every watch is about as large as the largest is in the hand, and sharp.
      */
-    private final boolean watch;
-    private final boolean mac;
+    private static final boolean watch = false;
+    private static final boolean mac = false;
     private static final float WATCH_FILL = 0.70f;
     static final float WATCH_CORNER = 0.2f;
     private volatile float pixelScale;  // this screen's pixels for one of the panel's
@@ -306,27 +306,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     PanelView(Context context) {
         super(context);
         Device device = Device.current(context);
-        watch = device == Device.WATCH;
-        mac = device == Device.MAC;
-        phoneDisplayPrefs = device == Device.PHONE
-                ? context.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE) : null;
-        macTouchPrefs = mac ? context.getSharedPreferences("panel", Context.MODE_PRIVATE) : null;
-        padZoomPrefs = device == Device.PAD ? context.getSharedPreferences("panel", Context.MODE_PRIVATE) : null;
-        if (mac) {
-            setPointerIcon(PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL));
-            naturalScroll = MacDesktop.effectiveNaturalScroll(MacDesktopPrefs.load(context));
-            int[] geom = Device.macPanelGeometry(context);
-            defaultAspect = (float) geom[0] / geom[1];
-        } else {
-            defaultAspect = device.aspect;
-        }
-        readyAtLatest = watch ? WATCH_READY_MS : mac ? MAC_READY_MS : READY_AT_LATEST_MS;
+        phoneDisplayPrefs = context.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
+        macTouchPrefs = null;
+        padZoomPrefs = null;
+        defaultAspect = device.aspect;
+        readyAtLatest = READY_AT_LATEST_MS;
         saverOn = saverOnNow();
-        zoomButton = device == Device.PAD ? new ZoomButton(context) : null;
-        if (padZoomPrefs != null)
-            zoomTakes = padZoomPrefs.getBoolean(PAD_ZOOM, true);
-        if (zoomButton != null && !zoomTakes)
-            zoomButton.setContentDescription(context.getString(R.string.pad_zoom_panel));
+        zoomButton = null;
         getHolder().addCallback(this);
         textPaint.setColor(Color.LTGRAY);
         textPaint.setTextAlign(Paint.Align.CENTER);
@@ -704,7 +690,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         float w = Math.min(width, height * displayAspect), h;
         if (watch) {
             w *= WATCH_FILL;
-            if (panelWidth == 0) panelWidth = Device.WATCH.panelWidth;
+            if (panelWidth == 0) panelWidth = Device.PHONE.panelWidth;
             // Whole pixels where there is room for two or more of them; a small window takes what fits.
             if (w >= 2 * panelWidth) w = (float) Math.floor(w / panelWidth) * panelWidth;
         }
@@ -1055,9 +1041,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
         ZoomButton(Context context) {
             super(context);
-            setVisibility(INVISIBLE);
-            setContentDescription(context.getString(R.string.pad_zoom_guest));
-            setOnClickListener(v -> setZoomTakes(!zoomTakes));
         }
 
         @Override
@@ -1722,8 +1705,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 if (vw <= 0 || vh <= 0) return false;
                 float panelAspect = screen.width() > 0 && screen.height() > 0
                         ? screen.width() / screen.height() : defaultAspect;
-                u = clamp01(ExternalTrackpad.normalizeX(px, vw, vh, panelAspect));
-                v = clamp01(ExternalTrackpad.normalizeY(py, vw, vh, panelAspect));
+                u = clamp01(px / vw);
+                v = clamp01(py / vh);
                 q = 0;
             } else {
                 float sw = screen.width(), sh = screen.height();
@@ -1927,7 +1910,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     void reloadMacPrefs() {
-        if (mac) naturalScroll = MacDesktop.effectiveNaturalScroll(MacDesktopPrefs.load(getContext()));
     }
 
     static boolean isMouseEvent(MotionEvent e) {
@@ -2003,11 +1985,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int buttons = mouseButtonMask(e);
         float[] pt = new float[2];
         synchronized (lock) {
-            if (!ExternalTrackpad.normalizeMouse(x, y, viewW, viewH,
-                    externalHolder != null, fromExternal,
-                    screen.left, screen.top, screen.width(), screen.height(), pt)) {
-                return true;
-            }
+            pt[0] = clamp01(x / Math.max(1, viewW));
+            pt[1] = clamp01(y / Math.max(1, viewH));
         }
         float nx = pt[0], ny = pt[1];
         if (!mouseHasLast || nx != mouseLastX || ny != mouseLastY || buttons != mouseButtons) {

@@ -143,8 +143,8 @@ public final class IosFiles extends DocumentsProvider {
     /** What queryRoots would list now, to tell when it changes (SendToAndroid looks). */
     static String rootsState(Context c) {
         StringBuilder b = new StringBuilder();
-        for (Device d : Device.listed())
-            if (d.ios() && d.installed(c)) b.append(d.name()).append(localStorage(c, d) != null ? "+" : "-");
+        Device d = Device.PHONE;
+        if (d.installed(c)) b.append(d.name()).append(localStorage(c, d) != null ? "+" : "-");
         return b.toString();
     }
 
@@ -167,8 +167,8 @@ public final class IosFiles extends DocumentsProvider {
     public Cursor queryRoots(String[] projection) {
         MatrixCursor c = new MatrixCursor(projection != null ? projection : ROOT_COLUMNS);
         Context ctx = getContext();
-        for (Device d : Device.listed()) {
-            if (!d.ios() || !d.installed(ctx)) continue;
+        Device d = Device.PHONE;
+        if (d.installed(ctx)) {
             File files = localStorage(ctx, d);
             if (files != null) addRoot(c, d, FILES, R.string.files_root_files, R.string.files_root_files_summary, files);
             addRoot(c, d, MOBILE, R.string.files_root_mobile, R.string.files_root_mobile_summary, mobile(ctx, d));
@@ -184,8 +184,8 @@ public final class IosFiles extends DocumentsProvider {
         MatrixCursor.RowBuilder row = c.newRow();
         row.add(Root.COLUMN_ROOT_ID, id);
         row.add(Root.COLUMN_DOCUMENT_ID, id + ":");
-        row.add(Root.COLUMN_TITLE, d.words(text.getString(title)).toString());
-        row.add(Root.COLUMN_SUMMARY, d.words(text.getString(summary)).toString());
+        row.add(Root.COLUMN_TITLE, text.getString(title));
+        row.add(Root.COLUMN_SUMMARY, text.getString(summary));
         row.add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE | Root.FLAG_LOCAL_ONLY | Root.FLAG_SUPPORTS_IS_CHILD);
         row.add(Root.COLUMN_ICON, R.mipmap.ic_launcher);
         row.add(Root.COLUMN_AVAILABLE_BYTES, dir.getUsableSpace());
@@ -238,8 +238,8 @@ public final class IosFiles extends DocumentsProvider {
             String root = root(id);
             Device d = device(root);
             Context text = AppLanguage.wrap(getContext());
-            name = (d != null ? d : Device.PHONE).words(text.getString(
-                    root.endsWith("." + FILES) ? R.string.files_root_files : R.string.files_root_mobile)).toString();
+            name = text.getString(
+                    root.endsWith("." + FILES) ? R.string.files_root_files : R.string.files_root_mobile);
         }
         row.add(Document.COLUMN_DISPLAY_NAME, name);
         row.add(Document.COLUMN_MIME_TYPE, type);

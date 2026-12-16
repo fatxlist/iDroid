@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--pid") && i + 1 < argc) first_pid = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--pacga-trap")) isa_compat::set_pacga_stubs(false);
     else if (!strcmp(argv[i], "--phone-display") && i + 1 < argc) display = argv[++i];
-    else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) ++i;
     else if (!strcmp(argv[i], "--panel-socket") && i + 1 < argc) {
       const char* path = argv[++i];
       hostlink::g_panel_socket = *path ? path : nullptr;
@@ -213,9 +213,6 @@ int main(int argc, char** argv) {
     iokit::g_panel_height = phone.panel_height;
     iokit::g_panel_ppi = phone.panel_ppi;
   }
-  // Determine System-volume seal policy once from the host-selected guest root and preserve
-  // it across all guest fork/exec calls (never derived from guest Mach-O metadata).
-  darwin::g_macos_ssv = identity::mac();
   {
     // The volume link's socket, beside the root (the app's files directory): a filesystem
     // socket there is this app's alone, its directory being 0700.

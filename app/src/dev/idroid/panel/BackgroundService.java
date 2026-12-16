@@ -49,7 +49,7 @@ public final class BackgroundService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         running = this;
-        CharSequence title = Device.current(this).words(getString(R.string.running_title));
+        CharSequence title = getString(R.string.running_title);
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.running_channel),
                 NotificationManager.IMPORTANCE_LOW));  // (MIN makes the system add a louder notice)

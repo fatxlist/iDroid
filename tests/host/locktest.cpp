@@ -201,11 +201,17 @@ int main() {
     printf("no guest memory at %p: FAILED\n", buf);
     failures++;
   } else {
-    char name[64] = "/tmp/locktestXXXXXX";
+    char name[256] = "/tmp/locktestXXXXXX";
     int fd = mkstemp(name);
     if (fd < 0) {  // a phone's shell has no /tmp
       snprintf(name, sizeof name, "/data/local/tmp/locktestXXXXXX");
       fd = mkstemp(name);
+    }
+    if (fd < 0) {
+      if (const char* tmpdir = getenv("TMPDIR")) {
+        snprintf(name, sizeof name, "%s/locktestXXXXXX", tmpdir);
+        fd = mkstemp(name);
+      }
     }
     DFlock held{10, 20, 0, kWrite, SEEK_SET};
     if (fd < 0 || guest_lock(fd, kSetlk, held).err) {

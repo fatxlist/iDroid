@@ -89,7 +89,7 @@ final class Ui {
 
     /** The guide's words, for the device the app is now (Device.words). */
     CharSequence words(CharSequence s) {
-        return Device.current(a).words(s);
+        return s;
     }
 
     // ---- text ----

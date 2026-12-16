@@ -34,7 +34,7 @@ struct ReclaimRing {
 ReclaimRing g_reclaim;
 std::atomic_flag g_reclaim_lock = ATOMIC_FLAG_INIT;
 
-constexpr uint64_t kMaxPages = (kGuestHiMax - kGuestLo) / kPage;
+constexpr uint64_t kMaxPages = (kGuestHiDefault - kGuestLo) / kPage;
 uint64_t g_bits[kMaxPages / 64];  // 1 = used
 std::atomic_flag g_lock = ATOMIC_FLAG_INIT;
 uint64_t g_alloc_cur = 0;  // next-fit page cursor for kAllocHint
@@ -181,12 +181,11 @@ void clear_outside_nesting(uint64_t lo, uint64_t hi) {
 }  // namespace
 
 void reserve_all() {
-  if (identity::mac()) g_guest_hi = kGuestHiMac;
-  void* r = mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
+  void* r = mmap(reinterpret_cast<void*>(kGuestLo), guest_hi() - kGuestLo, PROT_NONE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
   if (r != reinterpret_cast<void*>(kGuestLo))
     fatal("cannot reserve the guest range %#llx..%#llx: %s", (unsigned long long)kGuestLo,
-          (unsigned long long)g_guest_hi, strerror(errno));
+          (unsigned long long)guest_hi(), strerror(errno));
   // Keep the commpage nesting area out of the allocator.
   set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   memobj::bump_maps_gen();
@@ -194,10 +193,10 @@ void reserve_all() {
 
 void reset() {
   memobj::reset_local();
-  mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
+  mmap(reinterpret_cast<void*>(kGuestLo), guest_hi() - kGuestLo, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
   // (Not memset: untouched pages of the map stay shared with the parent.)
-  clear_outside_nesting(kGuestLo, g_guest_hi);
+  clear_outside_nesting(kGuestLo, guest_hi());
   set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   g_alloc_cur = 0;
   g_heap_cur = 0;
@@ -220,12 +219,12 @@ void reset_keeping(const Range* kept, int nkept) {
     }
     if (kept[i].hi > cur) cur = kept[i].hi;
   }
-  if (cur < g_guest_hi) {
-    if (any_used(cur, g_guest_hi)) {
-      mmap(reinterpret_cast<void*>(cur), g_guest_hi - cur, PROT_NONE,
+  if (cur < guest_hi()) {
+    if (any_used(cur, guest_hi())) {
+      mmap(reinterpret_cast<void*>(cur), guest_hi() - cur, PROT_NONE,
            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
     }
-    clear_outside_nesting(cur, g_guest_hi);
+    clear_outside_nesting(cur, guest_hi());
   }
   g_alloc_cur = 0;
   g_heap_cur = 0;
@@ -279,10 +278,10 @@ uint64_t mapped_bytes() {
 uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align) {
   if (len == 0 || len > UINT64_MAX - (kPage - 1)) return 0;
   uint64_t n = round_up(len) / kPage;
-  uint64_t top = (g_guest_hi - kGuestLo) / kPage;
+  uint64_t top = (guest_hi() - kGuestLo) / kPage;
   if (n == 0 || n > top) return 0;
   if (align < kPage) align = kPage;
-  if ((align & (align - 1)) != 0 || align >= g_guest_hi) return 0;
+  if ((align & (align - 1)) != 0 || align >= guest_hi()) return 0;
   uint64_t step = align / kPage;
   constexpr uint64_t kBasePage = kGuestLo / kPage;
   auto align_up = [step](uint64_t x) -> uint64_t {
@@ -382,11 +381,11 @@ int map_anon(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, in
   uint64_t addr = *addr_io;
   uint64_t align = kPage;
   if ((flags & 1) && mask >= kPage) {  // only the allocator needs an alignment
-    const uint64_t addr_bits = (1ull << (64 - __builtin_clzll(g_guest_hi - 1))) - 1;
+    const uint64_t addr_bits = (1ull << (64 - __builtin_clzll(guest_hi() - 1))) - 1;
     const uint64_t eff_mask = mask & addr_bits;
     if (eff_mask >= kPage) {
       align = 1ull << (64 - __builtin_clzll(eff_mask));
-      if (align >= g_guest_hi) return 3;  // KERN_NO_SPACE
+      if (align >= guest_hi()) return 3;  // KERN_NO_SPACE
     }
   }
   if (flags & 1) {  // VM_FLAGS_ANYWHERE
