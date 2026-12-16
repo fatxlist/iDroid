@@ -20,6 +20,7 @@ EXPECTED_HOST_ORDER = [
     "credtest",
     "fdtest",
     "waittest",
+    "rlimittest",
     "socktest",
     "stattest",
     "xattrtest",
