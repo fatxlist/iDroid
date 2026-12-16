@@ -28,7 +28,9 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "commpage.h"
 #include "cred.h"
@@ -377,6 +379,39 @@ int task_of_pid(int32_t pid) {
   return p && !p->exited ? p->task : -1;
 }
 
+namespace {
+constexpr size_t kShebangRead = 512;
+
+// XNU shell image activation: read the first line of the script at guest_path
+// and split it on spaces and tabs. A '#' or newline ends the line; without
+// either within the bounded read it is not a shell image. The first word is
+// the interpreter and the rest are its arguments. XNU permits one such
+// interpreter activation, not recursive ones.
+bool read_shebang(const char* guest_path, std::vector<std::string>* words) {
+  char host[path::kMax];
+  if (path::resolve(guest_path, true, host)) return false;
+  int fd = open(host, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  char buf[kShebangRead];
+  ssize_t n = pread(fd, buf, sizeof buf, 0);
+  close(fd);
+  if (n < 3 || buf[0] != '#' || buf[1] != '!') return false;
+
+  ssize_t line_end = 2;
+  while (line_end < n && buf[line_end] != '\n' && buf[line_end] != '#') ++line_end;
+  if (line_end == n) return false;
+  ssize_t p = 2;
+  while (p < line_end) {
+    while (p < line_end && (buf[p] == ' ' || buf[p] == '\t')) ++p;
+    if (p >= line_end) break;
+    ssize_t q = p;
+    while (q < line_end && buf[q] != ' ' && buf[q] != '\t') ++q;
+    words->emplace_back(buf + p, q - p);
+    p = q;
+  }
+  return !words->empty();
+}
+}  // namespace
 void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_cap) {
   ExecImage img = {};
   img.host_pid = getpid();
@@ -407,10 +442,13 @@ void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_
   if (canonical_out && canonical_cap) snprintf(canonical_out, canonical_cap, "%s", stored);
 }
 
-void exec_image(const char* path_in, const char* const* argv_in, const char* const* envp_in) {
+void exec_image(const char* path_in, const char* invoked_path, const char* const* argv_in,
+                const char* const* envp_in) {
   // Copy everything that may live in the old image first.
   char path_buf[path::kMax];
   snprintf(path_buf, sizeof path_buf, "%s", path_in);
+  char invoked_buf[path::kMax];
+  snprintf(invoked_buf, sizeof invoked_buf, "%s", invoked_path);
   int argc = 0, nenv = 0;
   while (argv_in && argv_in[argc]) ++argc;
   while (envp_in && envp_in[nenv]) ++nenv;
@@ -418,6 +456,35 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   char** envp = static_cast<char**>(calloc(nenv + 1, sizeof(char*)));
   for (int i = 0; i < argc; ++i) argv[i] = strdup(argv_in[i]);
   for (int i = 0; i < nenv; ++i) envp[i] = strdup(envp_in[i]);
+
+  // XNU shell image activation: replace a script with its interpreter, passing
+  // all interpreter arguments, the script path, then the original arguments.
+  // XNU allows one activation; the interpreter itself must be a Mach-O image.
+  std::vector<std::string> shebang;
+  if (read_shebang(path_buf, &shebang)) {
+    char interpreter[1024];
+    snprintf(interpreter, sizeof interpreter, "%s", shebang[0].c_str());
+    char host[path::kMax];
+    int resolved = path::resolve(interpreter, true, host);
+    if (resolved || access(host, X_OK) != 0) {
+      logf("ikernel: cannot execute script interpreter %s: %s\n", interpreter,
+           resolved ? "cannot resolve" : strerror(errno));
+      on_exit(127 << 8);
+      _exit(127);
+    }
+    ILOG(kLoad, "shebang %s -> %s", path_buf, interpreter);
+    const int new_argc = static_cast<int>(shebang.size()) + 1 + (argc > 1 ? argc - 1 : 0);
+    char** next = static_cast<char**>(calloc(new_argc + 1, sizeof(char*)));
+    int n = 0;
+    for (const std::string& word : shebang) next[n++] = strdup(word.c_str());
+    next[n++] = strdup(invoked_buf);
+    for (int i = 1; i < argc; ++i) next[n++] = argv[i];
+    if (argc > 0) free(argv[0]);
+    free(argv);
+    argv = next;
+    argc = new_argc;
+    snprintf(path_buf, sizeof path_buf, "%s", shebang[0].c_str());
+  }
 
   ipc::set_reclaim_buffer(0, 0);
   char resolved[path::kMax];
@@ -1245,7 +1312,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (setexec) note_exec();
   if (spawn_proc_type) g_proc_type = spawn_proc_type;
   trap::necp_reset(trap::NecpReset::Exec);
-  exec_image(gpath, argv, envp);
+  exec_image(gpath, gpath, argv, envp);
 }
 
 // fork(): the child is a copy of this process (the host's fork) with only the calling
@@ -1334,6 +1401,8 @@ trap::Sys fork() {
 trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   char hpath[path::kMax], canonical[path::kMax];
   const char* gpath = reinterpret_cast<const char*>(a[0]);
+  char invoked[path::kMax];
+  snprintf(invoked, sizeof invoked, "%s", gpath);
   if (int e = path::resolve(gpath, true, hpath, canonical)) return trap::Sys::fail(e);
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
   char** argv = copy_strings(a[1]);
@@ -1351,7 +1420,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   trap::reset_sync_after_fork();
   note_exec();
   trap::necp_reset(trap::NecpReset::Exec);
-  exec_image(canonical, argv, envp);
+  exec_image(canonical, invoked, argv, envp);
 }
 
 // The identity the calling thread has assumed (settid), if any: that of the process whose
