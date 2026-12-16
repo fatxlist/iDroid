@@ -57,3 +57,4 @@ Runtime-share-barriers-and-merge-adjacent-same-value.patch
 Avoid-transient-allocations-for-in-place-colour-read.patch
 Runtime-reuse-stack-arrays-for-input-attachment-desc.patch
 Reuse-dominating-pixel-center-interpolations.patch
+Runtime-enable-VK_EXT_host_image_copy-and-VK_KHR_pip.patch

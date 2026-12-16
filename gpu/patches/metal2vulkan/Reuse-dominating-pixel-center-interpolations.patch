@@ -17,7 +17,7 @@ Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
  4 files changed, 54 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 9a7914d7a72cb535c1def0239ad380a1b80d175c..5dc6062fb52282b3385d6a45d54ae0652eae86d7 100644
+index 9214f6035f8befc953af92bc88f5bfe8af3da26a..9796a7a118d946abc33b93abec59d28691e10e23 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
@@ -30,10 +30,10 @@ index 9a7914d7a72cb535c1def0239ad380a1b80d175c..5dc6062fb52282b3385d6a45d54ae065
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
-index 1b61a624f74f5fd07c00a49dd5ef46dae21b7950..9ec52bf51c883dc5934796670cc2ef3040cc52c4 100644
+index 6e1287418b1b55faaaf0d21c925116be18686b77..7e29b1222ec661addf0b368ba2a00a937e80f013 100644
 --- a/crates/metal2vulkan/src/lower/emit.rs
 +++ b/crates/metal2vulkan/src/lower/emit.rs
-@@ -237,6 +237,8 @@ pub struct EmitCx<'a> {
+@@ -233,6 +233,8 @@ pub struct EmitCx<'a> {
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  enum Invariant {
      Push(PushField),
@@ -42,7 +42,7 @@ index 1b61a624f74f5fd07c00a49dd5ef46dae21b7950..9ec52bf51c883dc5934796670cc2ef30
      /// A fragment function's tile's first word in the pass's tile memory buffer
      /// (`access::tile_memory::base`), computed at entry (`access::tile_memory::emit_entry`).
      TileBase,
-@@ -409,6 +411,26 @@ impl<'a> EmitCx<'a> {
+@@ -407,6 +409,26 @@ impl<'a> EmitCx<'a> {
          Ok(v)
      }
  
@@ -70,10 +70,10 @@ index 1b61a624f74f5fd07c00a49dd5ef46dae21b7950..9ec52bf51c883dc5934796670cc2ef30
      /// `tile` places (`access::tile_memory::base`), computed once where it dominates:
      /// `access::tile_memory::emit_entry` computes it in the function's first block.
 diff --git a/crates/metal2vulkan/src/lower/stage_io/mod.rs b/crates/metal2vulkan/src/lower/stage_io/mod.rs
-index a450cced07efa278e5b8469660792e4716b6f75b..805858523bc303b528b664014b3eb2e3acf18fe6 100644
+index f2de40dfa11fbd97c1532984d5781a6b9de45714..d5164f8ddf070f90061a1d1375e407715be610eb 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
-@@ -1515,7 +1515,7 @@ fn pixel_center(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, link: &Link)
+@@ -1436,7 +1436,7 @@ fn pixel_center(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, link: &Link)
              ..
          }) => {
              let zero = ops::splat(fb, f32_lanes(2), 0)?;
@@ -83,7 +83,7 @@ index a450cced07efa278e5b8469660792e4716b6f75b..805858523bc303b528b664014b3eb2e3
          _ => {
              return Err(cx.fail(format!(
 diff --git a/crates/metal2vulkan/src/tests/engine_multisample.rs b/crates/metal2vulkan/src/tests/engine_multisample.rs
-index ced51b8cb2cd1cebb9e48262bf6194bcef47e767..bdd394a07f2852ad827111790b0bb8a8ca807a98 100644
+index 8898889f4b4a34abedb78e136c8b019366a05fe3..483c0e916197900a05b9fa809c6b08c291961b42 100644
 --- a/crates/metal2vulkan/src/tests/engine_multisample.rs
 +++ b/crates/metal2vulkan/src/tests/engine_multisample.rs
 @@ -383,6 +383,36 @@ fn multisampled_fragments_read_the_pixel_center_or_are_refused() {
