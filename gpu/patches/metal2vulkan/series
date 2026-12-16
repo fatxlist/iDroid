@@ -45,3 +45,14 @@ Refresh-the-runtime-fingerprint-API-and-shader-table.patch
 Lower-threadgroup-global-addresses-on-phi-edges.patch
 Runtime-align-narrowed-renderArea-to-at-least-64x32.patch
 Runtime-import-host-memory-non-coherently-on-PanVK-t.patch
+A-kernel-s-threads-zero-its-threadgroup-memory.patch
+A-site-calls-the-extended-range-decode-in-a-branch.patch
+A-pass-s-vertex-work-runs-beside-the-fragments-of-th.patch
+A-placed-texture-s-write-leaves-the-next-pass-s-vert.patch
+A-pass-moves-the-placed-textures-it-renders-into-in-.patch
+Runtime-honour-scissor-bounds-for-final-scratch-disc.patch
+Runtime-keep-split-fetches-in-pass-across-disjoint-d.patch
+Wake-command-buffer-waiters-at-their-requested-miles.patch
+Runtime-share-barriers-and-merge-adjacent-same-value.patch
+Avoid-transient-allocations-for-in-place-colour-read.patch
+Runtime-reuse-stack-arrays-for-input-attachment-desc.patch
