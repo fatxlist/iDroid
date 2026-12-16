@@ -35,3 +35,4 @@ Declaring-an-escaped-import-alone-takes-no-cache-mai.patch
 Android-run-command-buffer-decoders-at-render-priori.patch
 Collect-deferred-pipeline-answers-in-a-single-table-.patch
 bundle-unify-separate-depth-and-stencil-attachments-.patch
+Allow-registering-external-dma-bufs-for-host-ranges-.patch
