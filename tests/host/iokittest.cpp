@@ -48,21 +48,15 @@ char g_exe_path[1024] = {};
 
 // No thread starts: the last one asked for is kept, for a test to run its body itself.
 static int g_thread_spawns = 0;
-<<<<<<< ours
 static void* (*g_thread_body)(void*) = nullptr;
-// The caller gets the handle of a real thread, one that does nothing, since it detaches what it
-// is given; the test runs the body itself where it wants it run.
-int create_host_thread(pthread_t* thread, const pthread_attr_t* attr, void* (*body)(void*), void*) {
-  ++g_thread_spawns;
-  g_thread_body = body;
-  return pthread_create(thread, attr, [](void*) -> void* { return nullptr; }, nullptr);
-=======
 static bool g_run_host_threads = false;
+// The caller gets the handle of a real thread (a no-op unless g_run_host_threads is set),
+// since it detaches what it is given; frame-info tests run g_thread_body directly.
 int create_host_thread(pthread_t* tid, const pthread_attr_t* attr, void* (*fn)(void*), void* arg) {
   ++g_thread_spawns;
+  g_thread_body = fn;
   if (g_run_host_threads) return pthread_create(tid, attr, fn, arg);
-  return 0;
->>>>>>> theirs
+  return pthread_create(tid, attr, [](void*) -> void* { return nullptr; }, nullptr);
 }
 
 namespace vm {
@@ -156,11 +150,6 @@ int32_t method(uint32_t, uint32_t, const std::vector<uint64_t>&, const std::stri
 uint64_t event_port_open() { return 0; }
 int32_t event_method(uint64_t, uint32_t, const std::vector<uint64_t>&, std::vector<uint64_t>&) { return 0; }
 bool event_wait(uint64_t, uint64_t, uint32_t) { return true; }
-<<<<<<< ours
-void event_signal(uint64_t, uint64_t) {}
-gpulink::SwapResult swap_surface(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t, uint64_t, uint64_t,
-                                 uint32_t, uint64_t) {
-=======
 void event_signal(uint64_t name, uint64_t value) {
   if (!g_swap_track_presents) return;
   {
@@ -169,8 +158,8 @@ void event_signal(uint64_t name, uint64_t value) {
   }
   g_swap_test_cv.notify_all();
 }
-gpulink::SwapResult swap_surface(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t, uint64_t, uint64_t) {
->>>>>>> theirs
+gpulink::SwapResult swap_surface(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t, uint64_t, uint64_t,
+                                 uint32_t, uint64_t) {
   return gpulink::SwapResult::Separate;
 }
 bool present_surface(uint32_t, bool*, uint64_t, uint64_t, uint32_t, uint64_t) { return false; }
@@ -1309,7 +1298,6 @@ int main() {
          child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
   g_test_mac = false;
 
-<<<<<<< ours
   // The display's frame info (IOMobileFramebuffer's selectors 72 to 74 and notification 3):
   // the times the swaps were on the glass, which QuartzCore's display timer keeps its beat by.
   {
