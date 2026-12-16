@@ -77,6 +77,7 @@ HOST_TESTS="
   procpathtest
   fchmodexttest
   displayrefreshtest
+  coalitionpolicytest
 "
 
 have_prebuilt_tests() {
@@ -195,6 +196,7 @@ if [ -x "$CXX" ]; then
   link_test procpathtest   tests/host/procpathtest.cpp "$OBJ/proc.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
   link_test fchmodexttest  tests/host/fchmodexttest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
   link_test displayrefreshtest tests/host/displayrefreshtest.cpp
+  link_test coalitionpolicytest tests/host/coalitionpolicytest.cpp "$OBJ/proc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
   wait_pool
   rm -rf "$OBJ"
 elif [ "$1" = build ] || [ "$TARGET" != local ]; then
@@ -366,6 +368,12 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/displayrefreshtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/displayrefreshtest.cpp -o build/host/displayrefreshtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/coalitionpolicytest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/coalitionpolicytest.cpp kernel/proc.cpp kernel/shm.cpp kernel/counter.cpp \
+    kernel/commpage.cpp -o build/host/coalitionpolicytest
 fi
 # Exercise the native Linux workqueue and its guest upcall, with no firmware.
 if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
