@@ -1670,7 +1670,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int from = static_cast<int>(a[0]), to = static_cast<int>(a[1]), lo = -1;
       if (to == kLogFd || fileport::is_endpoint(to) || proc::is_image_fd(to) || path::is_internal_fd(to))
         return Sys::fail(d::EBADF_);
-      if (from != to && to >= 0 && fcntl(from, F_GETFD) >= 0) {
+      bool replacing = from != to && to >= 0 && fcntl(from, F_GETFD) >= 0;
+      kevent::FdReplacement reserve(replacing ? to : -1);
+      if (replacing) {
         if (int err = kevent::fd_closed(to)) return Sys::fail(err);
         net_fd_closed(to);
         lo = net_lo_closing(to);
@@ -1685,7 +1687,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (from == to) return Sys::fail(d::EINVAL_);
       if (to == kLogFd || fileport::is_endpoint(to) || proc::is_image_fd(to) || path::is_internal_fd(to))
         return Sys::fail(d::EBADF_);
-      if (to >= 0 && fcntl(from, F_GETFD) >= 0) {
+      bool replacing = to >= 0 && fcntl(from, F_GETFD) >= 0;
+      kevent::FdReplacement reserve(replacing ? to : -1);
+      if (replacing) {
         if (int err = kevent::fd_closed(to)) return Sys::fail(err);
         net_fd_closed(to);
         lo = net_lo_closing(to);
