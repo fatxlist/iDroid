@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -372,7 +371,6 @@ func finishCachePatches(dir string) error {
 func refreshWallpaperCacheMetadata(root string) error {
 	for _, dir := range []string{
 		filepath.Join(root, "private/preboot/Cryptexes/OS", iosCacheDir),
-		filepath.Join(root, "private/preboot/Cryptexes/OS", macCacheDir),
 		filepath.Join(root, iosCacheDir),
 	} {
 		if _, err := os.Stat(filepath.Join(dir, "dyld_shared_cache_arm64e")); err == nil {
