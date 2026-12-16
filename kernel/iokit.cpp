@@ -2257,9 +2257,6 @@ void reset_after_fork() {
   // (Left, not cleared: the references their layers hold are the parent's to give back.)
   new (&g_swaps) std::deque<Swap>();
   g_swaps_pid = 0;
-  g_cursor_hash = 0;
-  g_cursor_hash_w = 0;
-  g_cursor_hash_h = 0;
   // (Its surfaces are the parent's: the child makes its own, should it show swaps.)
   new (&g_composer) Composer();
 }
