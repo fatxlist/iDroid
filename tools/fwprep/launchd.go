@@ -366,6 +366,20 @@ var launchdEagerLabels = map[string]bool{
 	"com.apple.chronod": true,
 }
 
+// Daemons that keep only their firmware RunAtLoad (KeepAlive and LaunchEvents still go): the
+// owners of alerts scheduled before a reboot. A reminder or a timer set earlier fires from its
+// daemon's own store, and with the daemon on demand nothing starts it until an app asks, so
+// the alert came only once Reminders or Clock was opened (issue #740). On a phone only: a
+// watch has no Reminders or Clock of these. Not eager, and not the whole notification
+// stack: usernotificationsd and liveactivitiesd start when a client calls, as before.
+//
+//	com.apple.remindd: Reminders' due-date alerts.
+//	com.apple.mobiletimerd: the Clock's alarms and timers.
+var launchdStartupLabels = map[string]bool{
+	"com.apple.remindd":      true,
+	"com.apple.mobiletimerd": true,
+}
+
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager
 // RunAtLoad/KeepAlive/LaunchEvents preserved). Includes hardware-adjacent daemons whose
 // clients spin-loop or stall backboardd if disabled or deferred.
@@ -572,7 +586,9 @@ func pruneLaunchdDocFor(doc map[string]any, watch bool) {
 				continue
 			}
 			// Keep MachServices (and all other attributes) so user-facing daemons start on demand.
-			delete(job, "RunAtLoad")
+			if watch || !launchdStartupLabels[label] {
+				delete(job, "RunAtLoad")
+			}
 			delete(job, "KeepAlive")
 			// On iOS, weatherd relies on the firmware's XPC activity and background
 			// URL session events to wake before Weather opens.
