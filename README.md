@@ -131,6 +131,7 @@ reopening the app, as each boot overwrites the log) and attach the ZIP to a
 | [docs/development.md](docs/development.md) | Running tests, `ikernel` options, remote panel/audio tools, and debugging |
 | [docs/architecture.md](docs/architecture.md) | System internals, Android app details, host links, and repository layout |
 | [gpu/README.md](gpu/README.md) | Hardware rendering, GPU build, tests, and frame-rate benchmarks |
+| [Pixel 10 performance checks](docs/gpu/frankel.md) | Backport decisions and independent frame timing experiments |
 | [docs/gpu/README.md](docs/gpu/README.md) | GPU engineering notes and driver workarounds |
 | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Known issues and Pixel 10 GPU status |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off, and clean-room policy |
