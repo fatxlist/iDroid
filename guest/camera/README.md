@@ -23,3 +23,30 @@ inspect the saved frame timestamps separately.
 On a foreground device, close the guest Camera and run
 `python3 spikes/camera/test-stream.py --package dev.idroid.panel` to exercise
 the two Android streams and reopen the first available lens.
+
+## Hardware AVC recording
+
+For H.264 camera recordings the ISP registers a local VideoToolbox encoder.
+It opens camera socket mode 8 through `/dev/idroid-camera-encoder`. Android
+selects a hardware AVC encoder on API 29 or later by its advertised format,
+dimensions and NV12 support. A black test frame must produce output without
+lookahead. Its SPS and PPS configure the guest format, and the first real
+frame requests a new keyframe. If setup fails, VideoToolbox can select the
+original software encoder. An error after recording starts is reported to
+the session so the movie does not mix two encoders' parameter sets.
+
+The encoder accepts up to six outstanding frames so the first replies can
+arrive while the capture graph drains. During hardware setup and the next
+three continuous frames, the capture pool can grow from six to eighteen
+buffers on demand. This gives the synchronous codec probe another 400 ms
+at 30 fps before the provider starts dropping input. The guest supplies the
+sample timestamps and drains the queue before completing the recording.
+The bridge pairs replies with frames in submission order. A failed transfer
+or invalid reply ends the session and reports the error for the remaining
+frames and the final drain. Pausing the activity keeps the session open.
+Closing the camera link disconnects all encoder sessions.
+
+Run `python3 spikes/camera/test-encoder.py --package dev.idroid.panel` with
+the app in front to test two hardware sessions, keyframes and chroma order
+without opening either lens. The first session pauses for longer than the
+socket handshake timeout before sending the final frame.
