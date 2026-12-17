@@ -97,9 +97,6 @@ void on_fd_closed(int) {}
 namespace commpage {
 uint64_t absolute_time() { return mock_time; }
 }  // namespace commpage
-namespace identity {
-bool ios() { return false; }
-}  // namespace identity
 namespace proc {
 Cred& cred() {
   static Cred c{};
