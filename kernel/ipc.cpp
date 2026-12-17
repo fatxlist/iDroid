@@ -980,6 +980,15 @@ uint32_t g_timers[kTimerList];
 uint32_t g_ntimers = 0;
 bool g_timers_by_id = false;
 
+void track_timer(uint32_t id) {
+  // After overflow, retain the table order for simultaneous expiries. Rebuild
+  // rather than append when a recycled or transferred ID arrives out of order.
+  if (g_ntimers < kTimerList && (!g_timers_by_id || !g_ntimers || g_timers[g_ntimers - 1] < id))
+    g_timers[g_ntimers++] = id;
+  else
+    g_ntimers = kRebuildTimers;
+}
+
 // Inserts a right to port `id` into task t; returns the name.
 uint32_t insert_in(int t, uint32_t id, uint8_t right) {
   if (!id) return 0;
@@ -1008,14 +1017,7 @@ uint32_t insert_in(int t, uint32_t id, uint8_t right) {
     e->recv = true;
     p.recv_task = t;
     hook_on_arrival(p, id, t, n);
-    if (p.kind == Kind::kTimer && t == g_task) {
-      // After overflow, retain the table order for simultaneous expiries. Rebuild
-      // rather than append when a recycled or transferred ID arrives out of order.
-      if (g_ntimers < kTimerList && (!g_timers_by_id || !g_ntimers || g_timers[g_ntimers - 1] < id))
-        g_timers[g_ntimers++] = id;
-      else
-        g_ntimers = kRebuildTimers;
-    }
+    if (p.kind == Kind::kTimer && t == g_task) track_timer(id);
     ILOG(kLoad, "ipc: receive right of port %u arrives in task %d (pid %d) as %#x (queued %u)", id, t,
          g->tasks[t].pid, n, p.count);
   }
@@ -3640,11 +3642,10 @@ int mk_timer_arm(uint32_t name, uint64_t deadline) {
     if (!e || g->ports[e->port].kind != Kind::kTimer) return 4;
     // A timer whose receive right another task put into this one's space (mach_port_insert_right)
     // is not in this process's list yet.
-    bool listed = g_timers_all;
-    for (uint32_t k = 0; k < g_ntimers && !listed; ++k) listed = g_timers[k] == e->port;
-    if (!listed) {
-      if (g_ntimers < kTimerList) g_timers[g_ntimers++] = e->port;
-      else g_timers_all = true;
+    if (g->ports[e->port].recv_task == g_task) {
+      bool listed = g_ntimers == kRebuildTimers;
+      for (uint32_t k = 0; k < g_ntimers && !listed; ++k) listed = g_timers[k] == e->port;
+      if (!listed) track_timer(e->port);
     }
     g->ports[e->port].deadline = deadline;
     g->ports[e->port].armed = true;
