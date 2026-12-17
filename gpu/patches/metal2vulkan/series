@@ -59,3 +59,4 @@ Runtime-reuse-stack-arrays-for-input-attachment-desc.patch
 Reuse-dominating-pixel-center-interpolations.patch
 Runtime-enable-VK_EXT_host_image_copy-and-VK_KHR_pip.patch
 Runtime-add-host_image_copy-pipeline_binary-cache-an.patch
+Runtime-discard-memoryless-depth-stencil-and-dynamic.patch
