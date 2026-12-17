@@ -93,7 +93,7 @@ final class Gpu {
             for (Attempt a : order) {
                 List<String> cmd = a.command(host);
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
-                if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
+                cmd.addAll(flags);
                 if (display != null) {
                     Collections.addAll(cmd, "--mode", display.mode());
                 } else {
