@@ -405,7 +405,20 @@ class FrameHint {
   void update_threads(int64_t now) {
     threads_at_ = now;
     auto all = seams_.threads();
-    if (all.empty() || all == all_) return;
+    if (all.empty()) return;
+    const int32_t self = seams_.self();
+    const bool new_reporter = self != reporter_;
+    reporter_ = self;
+    if (all == all_) {
+      // A different connection can report frames without changing the roster.
+      // Keep the accepted size and the existing session if the update fails.
+      if (!session_ || !new_reporter || !seams_.set_threads ||
+          std::binary_search(tids_.begin(), tids_.end(), self) ||
+          !std::binary_search(all.begin(), all.end(), self)) return;
+      auto classified = classify_eligible(all);
+      if (tids_.size() <= classified.size()) try_threads(preferred(classified), tids_.size());
+      return;
+    }
     all_ = std::move(all);
     std::vector<ClassifiedThread> classified = classify_eligible(all_);
     if (classified.empty()) return;
@@ -589,6 +602,7 @@ class FrameHint {
   int64_t guest_target_ns_ = 0;
   bool guest_refused_ = false;
   std::vector<int32_t> all_;   // this process's, as last read
+  int32_t reporter_ = 0;
   int64_t threads_at_ = -1;     // when they were last read
   int64_t last_report_at_ = -1;
   int64_t target_ns_ = 0;
