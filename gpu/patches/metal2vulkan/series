@@ -63,3 +63,4 @@ Runtime-discard-memoryless-depth-stencil-and-dynamic.patch
 Runtime-keep-image-creation-rollback-handles-inline.patch
 Runtime-skip-impossible-whole-allocation-scans.patch
 Runtime-return-empty-units-after-racing-placements.patch
+Runtime-borrow-scissor-bounds-without-growing-the-re.patch
