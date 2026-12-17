@@ -34,6 +34,19 @@ public class GpuDriverTest {
         File home = Files.createTempDirectory("gpu-driver").toFile();
         File isp = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
         try {
+            List<String> blur = new java.util.ArrayList<>();
+            Gpu.variableBlurOptions(home, blur);
+            if (!blur.isEmpty()) throw new AssertionError("variable blur enabled by default");
+            File marker = new File(home, "render-pass-blur");
+            Files.createFile(marker.toPath());
+            try {
+                Gpu.variableBlurOptions(home, blur);
+                if (!blur.equals(Arrays.asList("--system-env", "CA_DISABLE_COMPUTE_COPY_BASE_MIP=1",
+                        "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1")))
+                    throw new AssertionError("missing variable blur options");
+            } finally {
+                Files.delete(marker.toPath());
+            }
             List<String> expected = new java.util.ArrayList<>(Arrays.asList(
                     "--gpu", "@dev.idroid.panel.gpu", "--gpu-only", "MercuryPosterExtension",
                     "--gpu-only", "CollectionsPoster"));

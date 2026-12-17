@@ -331,6 +331,14 @@ final class Gpu {
                 ? c.getString(R.string.gpu_detail_missing) : detail.toString());
     }
 
+    // Upstream #2559 was reverted in this fork. Keep the two flags paired for device A/B runs.
+    static void variableBlurOptions(File home, List<String> options) {
+        if (new File(home, "render-pass-blur").isFile()) {
+            Collections.addAll(options, "--system-env", "CA_DISABLE_COMPUTE_COPY_BASE_MIP=1",
+                    "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
+        }
+    }
+
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
     private static List<String> options(Context c, File home, boolean small, boolean enableCamera) {
         List<String> o = serviceOptions(home, false, enableCamera);
@@ -339,6 +347,7 @@ final class Gpu {
         if (small) Collections.addAll(o, "--system-env", "RB_DISABLE_GPU=1");
         Collections.addAll(o, "--system-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+        variableBlurOptions(home, o);
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.

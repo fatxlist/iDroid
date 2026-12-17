@@ -330,7 +330,28 @@ on its own, `h` in a heap, `b` over a buffer, `l` linear over one, `i` an IOSurf
 
 `--env NAME=VALUE` sets an environment variable before the library is loaded, for the
 library's own diagnostics in a working copy. In the app both go in `files/gpu-host.args`,
-one per line, which replaces the host's `-v` for that boot.
+one per line. Normal boots omit verbose logging. Add `-v` to this file for detailed timing.
+
+### Pixel 10 variable blur comparison
+
+The fork reverted [#2559](https://github.com/tiann/iDroid/pull/2559) in
+`505ccec`. The two additional Core Animation flags are opt-in. The default
+keeps the existing blur and backdrop settings. The test changes neither
+RenderBox nor the GPU driver.
+
+1. With the phone in portrait, start on the last Home page before App Library.
+   Run `gpu/perf/app-drag.sh library` for six round trips. Record the start
+   and end battery temperatures, delivered FPS and SurfaceFlinger p95 gap.
+2. Run `adb shell run-as dev.idroid.panel touch files/render-pass-blur`.
+   Restart the guest and repeat from the same page. For a shell boot, use
+   `IDROID_RENDER_PASS_BLUR=1 scripts/boot-gpu.sh`.
+3. Check App Library, Control Center and the Dock for missing or stale blur.
+   Compare at the same refresh setting and similar starting temperature.
+   The reported FPS includes pauses between gestures. The battery temperature
+   is not a measurement of GPU temperature.
+4. To restore the default, run
+   `adb shell run-as dev.idroid.panel rm -f files/render-pass-blur`
+   and restart the guest.
 
 ## Frame timing
 

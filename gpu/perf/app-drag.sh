@@ -4,8 +4,8 @@
 # the app, excluding the first log interval which includes time before touch.
 set -euo pipefail
 case ${1:-home} in
-    home|widgets) ;;
-    *) echo "usage: $0 [home|widgets]" >&2; exit 2 ;;
+    home|widgets|library) ;;
+    *) echo "usage: $0 [home|widgets|library]" >&2; exit 2 ;;
 esac
 adb shell -T sh -s "${1:-home}" <<'ANDROID' | awk '
 # SurfaceFlinger keeps a short rolling history. Only count new presentations.
@@ -74,8 +74,11 @@ log() { run-as dev.idroid.panel "$@" files/gpu-host.log; }
 drag() {
     dumpsys window | grep mCurrentFocus | grep -qE 'dev[.]idroid[.]panel/(dev[.]idroid[.]panel)?[.]MainActivity' ||
         { echo "iDroid lost focus" >&2; exit 1; }
-    input swipe "$1" "$y" "$2" "$y" 850
+    input swipe "$1" "$y" "$2" "$y" "$duration"
 }
+duration=850
+# Start on the last Home page. Let each fast swipe settle before reversing it.
+if [ "$1" = library ]; then duration=120; fi
 left=$((w * 18 / 100))
 right=$((w - left))
 y=$((h * 58 / 100))
@@ -92,8 +95,11 @@ fi
 start=$(log stat -c %s)
 for i in 1 2 3 4 5 6; do
     drag "$right" "$left"
+    if [ "$1" = library ]; then sleep 0.65; fi
     drag "$left" "$right"
+    if [ "$1" = library ]; then sleep 0.65; fi
 done
+dumpsys battery | awk '$1 == "temperature:" {print "battery", $2}'
 log tail -c +$((start + 1))
 if [ -n "$layer" ]; then
     dumpsys SurfaceFlinger --latency "$layer" | awk 'NF == 3 {print "present", $2}'
