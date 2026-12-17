@@ -556,39 +556,28 @@ int main() {
     failures++;
   }
   // ZRAM-aware tier-0 .appex shedding policy:
-  if (proc::should_shed_tier0(0, 0, 0, 0, 100)) {
-    printf("should_shed_tier0(total_kb=0): FAILED (expected false)\n");
-    failures++;
-  }
-  if (!proc::should_shed_tier0(16000000, 1600000, 0, 0, 0)) {
-    printf("should_shed_tier0(pct=10%%): FAILED (expected true)\n");
-    failures++;
-  }
-  // Paired swap-threshold boundary test (independent of the >32 count trigger):
-  if (proc::should_shed_tier0(16000000, 3520000, 16000000, 12000001, 17)) {
-    printf("should_shed_tier0(swap_used=3999999 < 25%% + 17 appex at 22%% avail): FAILED (expected false)\n");
-    failures++;
-  }
-  if (!proc::should_shed_tier0(16000000, 3520000, 16000000, 12000000, 17)) {
-    printf("should_shed_tier0(swap_used=4000000 == 25%% + 17 appex at 22%% avail): FAILED (expected true)\n");
-    failures++;
-  }
-  if (proc::should_shed_tier0(15447572, 3423420, 16777212, 4600000, 16)) {
-    printf("should_shed_tier0(ZRAM 78%% but <=16 appex): FAILED (expected false)\n");
-    failures++;
-  }
-  if (!proc::should_shed_tier0(16000000, 3520000, 0, 0, 33)) {
-    printf("should_shed_tier0(no swap + 33 appex at 22%% avail): FAILED (expected true)\n");
-    failures++;
-  }
-  if (proc::should_shed_tier0(16000000, 3520000, 0, 0, 32)) {
-    printf("should_shed_tier0(no swap + 32 appex at 22%% avail): FAILED (expected false)\n");
-    failures++;
-  }
-  if (proc::should_shed_tier0(16000000, 5600000, 16000000, 8000000, 48)) {
-    printf("should_shed_tier0(35%% avail): FAILED (expected false)\n");
-    failures++;
-  }
+  auto check_budget = [&](long total, long available, long swap, long free_swap, int live, int want) {
+    const int got = proc::shed_budget(total, available, swap, free_swap, live);
+    if (got != want) {
+      printf("shed_budget(%ld, %ld, %ld, %ld, %d): FAILED (got %d, expected %d)\n",
+             total, available, swap, free_swap, live, got, want);
+      failures++;
+    }
+  };
+  check_budget(0, 0, 0, 0, 100, 0);
+  check_budget(16000000, 1600000, 0, 0, 0, 8);
+  check_budget(16000000, 960000, 0, 0, 0, 8);  // exactly 6%
+  check_budget(16000000, 959999, 0, 0, 0, 16);
+  check_budget(15447572, 2317135, 0, 0, 0, 0);
+  check_budget(16000000, 3520000, 16000000, 12000001, 17, 0);  // one KiB below 25% swap used
+  check_budget(16000000, 3520000, 16000000, 12000000, 17, 1);
+  check_budget(15447572, 3423420, 16777212, 4600000, 16, 0);
+  check_budget(16000000, 3520000, 16000000, 12000000, 20, 4);
+  check_budget(16000000, 3520000, 16000000, 12000000, 33, 8);
+  check_budget(16000000, 3520000, 0, 0, 32, 0);
+  check_budget(16000000, 3520000, 0, 0, 33, 1);
+  check_budget(16000000, 3520000, 0, 0, 48, 8);
+  check_budget(16000000, 5600000, 16000000, 8000000, 48, 0);  // 35% available
 
   // 7. shm::quiesce_others() drains active sibling shm::Lock holders (including nested
   //    locks and arena allocations) before _exit(), without stalling on a sibling blocked

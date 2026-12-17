@@ -14,6 +14,7 @@
 #include "torch.h"
 #include "wifi.h"
 
+#include <algorithm>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/prctl.h>
@@ -758,16 +759,21 @@ bool is_early_shed_appex(const char* path) {
          bundle.find("Complication") != std::string_view::npos;
 }
 
-bool should_shed_tier0(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
-                       int tier0_appex_count) {
-  if (total_kb <= 0) return false;
-  long pct = avail_kb * 100 / total_kb;
-  if (pct < 12) return true;
-  if (pct >= 35 || tier0_appex_count <= 16) return false;
-  long swap_used_kb = (swap_total_kb > swap_free_kb && swap_free_kb >= 0)
-                          ? (swap_total_kb - swap_free_kb)
-                          : 0;
-  return (swap_used_kb * 100 / total_kb) >= 25 || tier0_appex_count > 32;
+int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
+                int early_appex) {
+  if (total_kb <= 0) return 0;
+  const long pct = avail_kb * 100 / total_kb;
+  if (pct < 6) return 16;
+  if (pct < 12) return 8;
+  if (pct >= 35 || early_appex <= 16) return 0;
+
+  // Above the low-memory threshold, shed only the excess. With 17 live
+  // extensions and high swap use, one brings the count back to 16. A full
+  // batch would give chronod up to seven more extensions to restart.
+  const long used = swap_total_kb > swap_free_kb && swap_free_kb >= 0
+                        ? swap_total_kb - swap_free_kb : 0;
+  const int limit = used * 100 / total_kb >= 25 ? 16 : 32;
+  return std::clamp(early_appex - limit, 0, 8);
 }
 
 namespace {
@@ -817,9 +823,9 @@ void shed_under_pressure() {
       if (is_early_shed_appex(p.path)) ++early_appex;
     }
   }
-  const bool shed_tier0 = should_shed_tier0(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
-  g->mem_level = static_cast<int32_t>(shed_tier0 && pct >= 20 ? 20 : pct);
-  if (!shed_tier0) return;
+  const int budget = shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
+  g->mem_level = static_cast<int32_t>(budget && pct >= 20 ? 20 : pct);
+  if (!budget) return;
   const bool severe = pct < 6;
 
   struct Victim {
@@ -868,7 +874,6 @@ void shed_under_pressure() {
     uint64_t hash;
     int64_t at_ns;
   } shed[kCooldownCap];
-  const int budget = severe ? 16 : 8;
   int killed = 0;
   for (int tier = 0; tier <= 1 && killed < budget; ++tier) {
     for (int i = 0; i < n && killed < budget; ++i) {

@@ -102,10 +102,9 @@ bool is_protected_daemon(const char* path);
 // shed early under ZRAM swap pressure (12-35% MemAvailable) without disrupting interactive
 // extensions such as Share.appex or Folder.appex.
 bool is_early_shed_appex(const char* path);
-// Whether tier-0 early-shed .appex extensions should be shed given /proc/meminfo counters
-// and the current live early-shed .appex count (accounts for Android ZRAM swap pressure).
-bool should_shed_tier0(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
-                       int tier0_appex_count);
+// Maximum restartable extensions to shed in this pass at the current memory pressure.
+int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
+                int early_appex);
 // Finds children of this process that died without saying so (see proc.cpp). Returns
 // whether it has children that run.
 bool poll_children();
