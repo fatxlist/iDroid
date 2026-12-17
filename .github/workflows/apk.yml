@@ -26,6 +26,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Host Python tests
+        run: python3 -m unittest discover -s tests/host -p 'test_*.py'
+
       - name: Toolchains
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
