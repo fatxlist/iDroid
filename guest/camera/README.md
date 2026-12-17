@@ -10,8 +10,15 @@ when the guest user has not previously chosen an encoding. A first camera reques
 Android camera access.
 
 The bridge sends NV12 preview and still buffers over a local socket. If Camera2
-rejects the paired streams, it uses preview frames for still capture. The guest
-preview sink converts NV12 without changing other compositor layers.
+rejects the paired streams, it uses preview frames for still capture. During a
+socket write, the bridge keeps just the most recent waiting preview. Still
+images are delivered in order.
+
+The guest viewfinder skips closely spaced late frames at the preview sink,
+downstream of the recording branch. It converts NV12 to BGRA with vImage for
+BT.601 and BT.709 and falls back to VideoToolbox for other matrices or if
+conversion fails. Check preview latency during and after recording, then
+inspect the saved frame timestamps separately.
 
 On a foreground device, close the guest Camera and run
 `python3 spikes/camera/test-stream.py --package dev.idroid.panel` to exercise

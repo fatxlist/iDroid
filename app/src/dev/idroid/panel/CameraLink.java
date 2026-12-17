@@ -551,19 +551,33 @@ final class CameraLink implements Closeable {
         CameraYuv yuv = new CameraYuv(width, height, rotation);
         frame[0] = (byte) tag;
         ByteBuffer header = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
-        // Still capture serializes one frame in flight (sending && tag == 1 returns), so
-        // 2 buffers suffice for the still reader while preview keeps 3 for smooth draining.
+        // acquireLatestImage needs two free slots in addition to the waiting preview.
         int maxImages = tag == 1 ? 2 : 3;
         ImageReader images = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, maxImages);
         images.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
             private boolean sending;
+            private Image pending;
+            private boolean shotAtAcquisition;
 
             @Override public void onImageAvailable(ImageReader source) {
                 if (current != client || (source != reader && source != stillReader)) return;
                 if (sending && tag == 1) return;
-                try (Image image = tag == 1 ? source.acquireNextImage() : source.acquireLatestImage()) {
-                    // Always drain preview buffers, even while the guest is busy consuming the last frame.
-                    if (image == null || sending) return;
+                Image next = tag == 1 ? source.acquireNextImage() : source.acquireLatestImage();
+                if (next == null) return;
+                // A preview waiting on the socket cannot satisfy a later shutter request.
+                shotAtAcquisition = client.pendingPreviewShots > 0;
+                if (sending) {
+                    // A short socket stall shouldn't cost the recorder a frame. On
+                    // longer stalls keep draining Camera2 and replace stale previews.
+                    if (pending != null) pending.close();
+                    pending = next;
+                    return;
+                }
+                send(source, next);
+            }
+
+            private void send(ImageReader source, Image next) {
+                try (Image image = next) {
                     retries = errors = 0;
                     header.putLong(1, image.getTimestamp());
                     Image.Plane[] planes = image.getPlanes();
@@ -574,7 +588,7 @@ final class CameraLink implements Closeable {
                             v.getBuffer(), v.getRowStride(), v.getPixelStride());
                     if (tag == 0) {
                         frame[0] = 0;
-                        if (client.pendingPreviewShots > 0) {
+                        if (shotAtAcquisition) {
                             frame[0] = 1;
                             client.pendingPreviewShots--;
                         }
@@ -587,6 +601,12 @@ final class CameraLink implements Closeable {
                     handler.post(() -> {
                         sending = false;
                         if (tag == 1) onImageAvailable(source);
+                        else if (pending != null) {
+                            Image latest = pending;
+                            pending = null;
+                            if (current == client && source == reader) send(source, latest);
+                            else latest.close();
+                        }
                     });
                 });
             }
