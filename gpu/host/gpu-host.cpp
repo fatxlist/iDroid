@@ -101,6 +101,7 @@
 #include "frame_hint.hpp"
 #include "gpu_perf.hpp"
 #include "peer_watch.hpp"
+#include "present_waiters.hpp"
 
 // SIGUSR2: every thread's frames (module + offset), for a call that never comes back from the
 // library or the driver. Each thread writes its own, one at a time.
@@ -490,7 +491,6 @@ class Host {
     const uint64_t end = (size_ - RGFX_CURSOR_SPAN) & ~(kPage - 1);
     free_[RGFX_CONTEXT_ALLOCATIONS_OFFSET] = end - RGFX_CONTEXT_ALLOCATIONS_OFFSET;
     perf_.init();
-    copies_.reserve(8);
     presents_.reserve(8);
     peers_.start([this](uint64_t watch_id) { on_peer_gone(watch_id); });
     service_ = std::thread([this] { service_loop(); });
@@ -1146,18 +1146,8 @@ class Host {
           if (rtype == kPresentCopied && rsize >= sizeof(RgfxMsgHeader)) {
             consumed_ += rsize;
             store64(ring0_complete() + kConsumer, consumed_);
-            bool drew = false;
-            {
-              std::lock_guard<std::mutex> hold(present_lock_);
-              for (auto& c : copies_) {
-                if (c.seqno == h.seqno) {
-                  c.state = CopyState::kDrawn;
-                  drew = true;
-                  break;
-                }
-              }
-            }
-            if (drew) copy_changed_.notify_all();
+            std::lock_guard<std::mutex> hold(present_lock_);
+            copies_.complete(h.seqno, CopyState::kDrawn);
             continue;
           }
           std::vector<uint8_t> bytes(rsize);
@@ -3641,22 +3631,7 @@ class Host {
     // while the layer is hidden that drops it.
     display_out_->note_presented(swap, not_before_ns);
     const uint64_t seqno = post_present(surface);
-    copies_.push_back({seqno, CopyState::kPending});
-    auto state_of = [&]() -> CopyState {
-      for (const auto& c : copies_)
-        if (c.seqno == seqno) return c.state;
-      return CopyState::kPending;
-    };
-    copy_changed_.wait_for(hold, std::chrono::milliseconds(kPresentDrawnMs),
-                           [&] { return state_of() != CopyState::kPending; });
-    const CopyState state = state_of();
-    for (size_t i = 0; i < copies_.size(); ++i) {
-      if (copies_[i].seqno == seqno) {
-        copies_[i] = copies_.back();
-        copies_.pop_back();
-        break;
-      }
-    }
+    const CopyState state = copies_.wait(hold, seqno, std::chrono::milliseconds(kPresentDrawnMs));
     if (state == CopyState::kRefused) {
       display_out_->forget_presented(swap);
       return kIOReturnUnsupported;
@@ -3741,14 +3716,7 @@ class Host {
       // A refused replacement leaves the previous surface on the display.
       if (seqno == shown_seqno_) shown_block_ = 0;
       refused_surface_ = surface;
-      bool notified = false;
-      for (auto& c : copies_) {
-        if (c.seqno == seqno) {
-          c.state = CopyState::kRefused;
-          notified = true;
-        }
-      }
-      if (notified) copy_changed_.notify_all();
+      copies_.complete(seqno, CopyState::kRefused);
       if (++presents_refused_ <= 10 || presents_refused_ % 256 == 0)
         say("the display: the present of surface %u was answered %u (%u so far)", surface, status,
             presents_refused_);
@@ -3898,12 +3866,10 @@ class Host {
   static constexpr int kHiddenPresentWaitMs = 500;  // paces backgrounded-app presents to ~2 Hz while keeping panel-link fallback alive
   std::atomic<uint64_t> presents_not_drawn_{0};
   FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
-  enum class CopyState : uint8_t { kPending, kDrawn, kRefused };
+  using CopyState = PresentWaiters::State;
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
-  std::condition_variable copy_changed_;
-  struct PendingCopy { uint64_t seqno; CopyState state; };
+  PresentWaiters copies_;
   struct PendingPresent { uint64_t seqno; uint32_t surface; };
-  std::vector<PendingCopy> copies_;      // one entry per caller waiting for its own draw (flat: avoids std::map node churn per present)
   uint32_t present_ids_ = 0;
   std::vector<PendingPresent> presents_;  // the presents not yet answered (flat)
   uint32_t refused_surface_ = 0;
