@@ -70,6 +70,7 @@ EXPECTED_HOST_ORDER = [
     "systemeventtest",
     "clipboardrestoretest",
     "displaygatetest",
+    "qostest",
     "workqtest",
     "locktest",
 ]

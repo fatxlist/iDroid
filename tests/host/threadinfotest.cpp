@@ -171,6 +171,7 @@ bool region(uint64_t, Region*) { return false; }
 
 namespace identity {
 bool ios() { return true; }
+bool mac() { return false; }
 }  // namespace identity
 
 namespace iokit {

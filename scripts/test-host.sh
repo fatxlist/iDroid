@@ -90,6 +90,7 @@ HOST_TESTS="
   systemeventtest
   clipboardrestoretest
   displaygatetest
+  qostest
 "
 
 have_prebuilt_tests() {
@@ -220,6 +221,7 @@ if [ -x "$CXX" ]; then
   link_test systemeventtest tests/host/systemeventtest.cpp
   link_test clipboardrestoretest tests/host/clipboardrestoretest.cpp
   link_test displaygatetest tests/host/displaygatetest.cpp
+  link_test qostest        tests/host/qostest.cpp
   wait_pool
   rm -rf "$OBJ"
 elif [ "$1" = build ] || [ "$TARGET" != local ]; then
@@ -435,6 +437,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/displaygatetest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/displaygatetest.cpp -o build/host/displaygatetest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/qostest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/qostest.cpp -o build/host/qostest
 fi
 # Exercise the native Linux workqueue and its guest upcall, with no firmware.
 if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then

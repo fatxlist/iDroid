@@ -4,6 +4,7 @@
 
 #include <linux/futex.h>
 #include <pthread.h>
+#include <sched.h>
 #include <semaphore.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -16,8 +17,11 @@
 #include <cstring>
 #include <ctime>
 
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "log.h"
+#include "proc.h"
+#include "qos_policy.h"
 #include "signals.h"
 #include "vm.h"
 #include "ipc.h"
@@ -29,43 +33,506 @@ namespace idroid::threads {
 
 Registration g_reg;
 bool g_qos_nice = true;
+bool g_qos_sched_active = false;
+constinit thread_local int8_t t_applied_bg_clamp = -1;
 
 namespace {
-int g_base_nice = 0;           // the process's niceness at its start (inherited by forks)
-bool g_nice_usable = false;    // qos_nice_init found it may go back to g_base_nice
-thread_local int t_nice = INT_MIN;  // the delta this thread has (INT_MIN: not set here)
+int g_base_nice = 0;         // the process's niceness at its start (inherited by forks)
+int g_min_nice = 0;          // lowest nice allowed by RLIMIT_NICE
+bool g_nice_usable = false;  // qos_nice_init found it may go back to g_base_nice
+bool g_e_pin_usable = false; // g_qos_nice && heterogeneous topology with >= kMinECpusForPin E-cores
 
-void set_nice_delta(int delta) {
-  if (!g_nice_usable || delta == t_nice) return;
-  if (setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), g_base_nice + delta) == 0) t_nice = delta;
+// Process-local per-thread scheduling state, keyed by Mach thread port for cross-thread
+// QoS overrides and Mach thread_policy_set/get without changing ThreadHost layout.
+// Lock order is strictly g_thread_slots_lock -> slot.apply_lock.
+struct ThreadSlot {
+  std::atomic<uint8_t> in_use{0};
+  std::atomic<uint64_t> gen{0};         // monotonic across allocations/resets to validate t_slot TLS
+  std::atomic<uint64_t> exec_epoch{0};  // image epoch; pre-exec surviving siblings cannot alias new ports
+  std::atomic<uint32_t> port{0};
+  std::atomic<int32_t> host_tid{0};
+  std::atomic<uint8_t> base_qos{0};
+  std::atomic<uint8_t> override_qos{0};
+  std::atomic<uint8_t> dispatch_override_qos{0};
+  std::atomic<uint8_t> thread_bg{0};
+  std::atomic<uint8_t> rt_policy{0};
+  qos_policy::ExplicitOverrideTable explicit_overrides;
+  // All-zero defaults keep g_thread_slots[1024] in .bss; reset_slot_fields() populates
+  // non-zero defaults (rt_*, applied_nice = INT_MIN, applied_e_pinned = -1) on allocation.
+  uint32_t rt_period = 0;
+  uint32_t rt_computation = 0;
+  uint32_t rt_constraint = 0;
+  uint32_t rt_preemptible = 0;
+  uint32_t rt_priority = 0;
+  Lock apply_lock;
+  int applied_nice = 0;
+  int8_t applied_e_pinned = 0;  // -1 unknown (force first sync), 0 all_mask, 1 e_mask
+};
+
+constexpr int kMaxThreadSlots = 1024;
+ThreadSlot g_thread_slots[kMaxThreadSlots];
+std::atomic<int> g_thread_slots_hi{0};  // high-water mark of allocated slot indices
+Lock g_thread_slots_lock;
+std::atomic<uint64_t> g_exec_epoch{0};
+thread_local ThreadSlot* t_slot = nullptr;
+thread_local uint64_t t_slot_gen = 0;
+
+void reset_slot_fields(ThreadSlot& s, bool after_fork = false) {
+  s.exec_epoch.store(0, std::memory_order_relaxed);
+  s.port.store(0, std::memory_order_relaxed);
+  s.host_tid.store(0, std::memory_order_relaxed);
+  s.base_qos.store(0, std::memory_order_relaxed);
+  s.override_qos.store(0, std::memory_order_relaxed);
+  s.dispatch_override_qos.store(0, std::memory_order_relaxed);
+  s.thread_bg.store(0, std::memory_order_relaxed);
+  s.rt_policy.store(0, std::memory_order_relaxed);
+  if (after_fork)
+    s.explicit_overrides.reset_after_fork();
+  else
+    s.explicit_overrides.clear();
+  s.rt_period = 0;
+  s.rt_computation = 120000;
+  s.rt_constraint = 240000;
+  s.rt_preemptible = 1;
+  s.rt_priority = qos_policy::kDefaultRtPriority;
+  s.applied_nice = INT_MIN;
+  s.applied_e_pinned = -1;
+}
+
+ThreadSlot* current_self_slot() {
+  ThreadSlot* s = t_slot;
+  if (!s) return nullptr;
+  if (s->gen.load(std::memory_order_acquire) != t_slot_gen ||
+      s->in_use.load(std::memory_order_acquire) == 0) {
+    t_slot = nullptr;
+    t_slot_gen = 0;
+    t_applied_bg_clamp = -1;
+    return nullptr;
+  }
+  return s;
+}
+
+uint32_t current_thread_port() {
+  // Always use host TLS first: calling current_thread() on a regular bionic pthread stack
+  // probes (sp & ~(256 KiB - 1)), which can fault on its guard page.
+  ThreadHost* th = idroid_thread_host_for_enter();
+  return th ? __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) : 0;
+}
+
+ThreadSlot* ensure_self_slot(uint32_t port_hint = 0) {
+  const uint64_t epoch = g_exec_epoch.load(std::memory_order_acquire);
+  if (ThreadSlot* s = current_self_slot()) {
+    if (s->exec_epoch.load(std::memory_order_acquire) == epoch) {
+      if (!port_hint && s->port.load(std::memory_order_relaxed) == 0)
+        port_hint = current_thread_port();
+      if (port_hint && s->port.load(std::memory_order_relaxed) != port_hint)
+        s->port.store(port_hint, std::memory_order_release);
+    }
+    return s;
+  }
+  if (!port_hint) port_hint = current_thread_port();
+  const int32_t tid = static_cast<int32_t>(syscall(SYS_gettid));
+  Hold h(g_thread_slots_lock);
+  for (int i = 0; i < kMaxThreadSlots; ++i) {
+    ThreadSlot& s = g_thread_slots[i];
+    if (s.in_use.load(std::memory_order_relaxed) != 0) continue;
+    // Raise the high-water mark before touching s.apply_lock or fields so a concurrent
+    // fork() from another thread never skips resetting this slot in reset_after_fork().
+    if (i + 1 > g_thread_slots_hi.load(std::memory_order_relaxed))
+      g_thread_slots_hi.store(i + 1, std::memory_order_seq_cst);
+    Hold ah(s.apply_lock);
+    reset_slot_fields(s);
+    const uint64_t next_gen = s.gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    s.exec_epoch.store(g_exec_epoch.load(std::memory_order_acquire), std::memory_order_relaxed);
+    s.host_tid.store(tid, std::memory_order_relaxed);
+    s.port.store(port_hint, std::memory_order_relaxed);
+    s.in_use.store(1, std::memory_order_release);
+    t_slot = &s;
+    t_slot_gen = next_gen;
+    t_applied_bg_clamp = -1;
+    return &s;
+  }
+  return nullptr;
+}
+
+void release_self_slot() {
+  ThreadSlot* s = t_slot;
+  const uint64_t gen = t_slot_gen;
+  if (!s) return;
+  t_slot = nullptr;
+  t_slot_gen = 0;
+  t_applied_bg_clamp = -1;
+  Hold h(g_thread_slots_lock);
+  Hold ah(s->apply_lock);
+  if (s->in_use.load(std::memory_order_relaxed) == 0 ||
+      s->gen.load(std::memory_order_relaxed) != gen) {
+    return;
+  }
+  s->gen.fetch_add(1, std::memory_order_acq_rel);
+  reset_slot_fields(*s);
+  s->in_use.store(0, std::memory_order_release);
+}
+
+// Caller holds slot->apply_lock.
+void apply_slot_locked(ThreadSlot* slot) {
+  if (!slot || !g_qos_sched_active) return;
+  const int32_t tid = slot->host_tid.load(std::memory_order_acquire);
+  if (tid <= 0) return;
+
+  const uint8_t ov1 = slot->override_qos.load(std::memory_order_acquire);
+  const uint8_t ov2 = slot->dispatch_override_qos.load(std::memory_order_acquire);
+  qos_policy::ThreadSchedState st{};
+  st.base_qos = slot->base_qos.load(std::memory_order_acquire);
+  st.override_qos = ov1 > ov2 ? ov1 : ov2;
+  st.thread_bg = slot->thread_bg.load(std::memory_order_acquire) != 0;
+  st.rt_policy = slot->rt_policy.load(std::memory_order_acquire) != 0;
+
+  const cpu_topo::Info& topo = cpu_topo::info();
+  const bool proc_bg = proc::bg_clamp_self();
+  const qos_policy::SchedDecision d =
+      qos_policy::eval_sched(st, proc_bg, topo, g_base_nice, g_min_nice);
+
+  if (g_nice_usable && d.nice != slot->applied_nice) {
+    if (setpriority(PRIO_PROCESS, static_cast<id_t>(tid), d.nice) == 0) slot->applied_nice = d.nice;
+  }
+  if (g_e_pin_usable) {
+    const int8_t want_pin = d.pin_e ? 1 : 0;
+    const int8_t cur_pin = slot->applied_e_pinned;
+    if (want_pin != cur_pin) {
+      const cpu_set_t& mask = d.pin_e ? topo.e_mask : topo.all_mask;
+      if (sched_setaffinity(tid, sizeof mask, &mask) == 0) {
+        slot->applied_e_pinned = want_pin;
+      } else if (d.pin_e && errno == EINVAL && cur_pin < 0) {
+        // E-cores unavailable right now (e.g., restricted cpuset); do not mark pinned.
+        slot->applied_e_pinned = 0;
+      }
+    }
+  }
+  if (slot == t_slot) t_applied_bg_clamp = proc_bg ? 1 : 0;
+}
+
+void apply_slot(ThreadSlot* slot) {
+  if (!slot) return;
+  Hold ah(slot->apply_lock);
+  apply_slot_locked(slot);
+}
+
+// Run `fn(ThreadSlot&)` on either the calling thread (when kport is 0 or self) or the peer
+// thread matching kport in this process. Caller's `fn` runs with slot.apply_lock held.
+template <typename Fn>
+bool with_thread_slot(uint32_t kport, Fn&& fn) {
+  const uint32_t self_port = current_thread_port();
+  if (kport == 0 || (self_port != 0 && kport == self_port)) {
+    ThreadSlot* s = ensure_self_slot(self_port);
+    if (!s) return false;
+    Hold ah(s->apply_lock);
+    fn(*s);
+    return true;
+  }
+  const uint64_t epoch = g_exec_epoch.load(std::memory_order_acquire);
+  Hold h(g_thread_slots_lock);
+  const int hi = g_thread_slots_hi.load(std::memory_order_acquire);
+  for (int i = 0; i < hi; ++i) {
+    ThreadSlot& s = g_thread_slots[i];
+    if (s.in_use.load(std::memory_order_acquire) == 0) continue;
+    if (s.exec_epoch.load(std::memory_order_acquire) != epoch) continue;
+    if (s.port.load(std::memory_order_acquire) != kport) continue;
+    Hold ah(s.apply_lock);
+    if (s.in_use.load(std::memory_order_relaxed) == 0 ||
+        s.exec_epoch.load(std::memory_order_relaxed) != epoch ||
+        s.port.load(std::memory_order_relaxed) != kport)
+      continue;
+    fn(s);
+    return true;
+  }
+  return false;
+}
+
+void qos_nice_wq_apply(uint32_t qos, uint32_t port) {
+  ThreadSlot* s = ensure_self_slot(port);
+  if (!s) return;
+  Hold ah(s->apply_lock);
+  s->base_qos.store(qos <= qos_policy::kQosUserInteractive ? static_cast<uint8_t>(qos) : 0,
+                    std::memory_order_release);
+  s->explicit_overrides.clear();
+  s->override_qos.store(0, std::memory_order_release);
+  s->dispatch_override_qos.store(0, std::memory_order_release);
+  s->thread_bg.store(0, std::memory_order_release);
+  s->rt_policy.store(0, std::memory_order_release);
+  s->rt_priority = qos_policy::kDefaultRtPriority;
+  apply_slot_locked(s);
 }
 }  // namespace
 
 void qos_nice_init() {
+  bool nice_ok = false;
   errno = 0;
   const int base = getpriority(PRIO_PROCESS, 0);
-  if (base == -1 && errno) return;
-  // Going back up to the base takes RLIMIT_NICE (Android's init gives every process 40).
-  struct rlimit rl = {};
-  if (getrlimit(RLIMIT_NICE, &rl) != 0) return;
-  const bool back = rl.rlim_cur == RLIM_INFINITY || 20 - static_cast<long>(rl.rlim_cur) <= base;
-  g_base_nice = base;
-  g_nice_usable = g_qos_nice && back;
-  if (g_qos_nice && !back)
-    logf("ikernel: QoS niceness off: RLIMIT_NICE %ld would not let a thread back to nice %d",
-         static_cast<long>(rl.rlim_cur), base);
+  if (!(base == -1 && errno)) {
+    // Going back up to the base takes RLIMIT_NICE (Android's init gives every process 40).
+    struct rlimit rl = {};
+    if (getrlimit(RLIMIT_NICE, &rl) == 0) {
+      const int min_nice = qos_policy::min_nice_from_rlimit(rl.rlim_cur);
+      const bool back = min_nice <= base;
+      g_base_nice = base;
+      g_min_nice = min_nice;
+      nice_ok = g_qos_nice && back;
+      if (g_qos_nice && !back)
+        logf("ikernel: QoS niceness off: RLIMIT_NICE %ld would not let a thread back to nice %d",
+             static_cast<long>(rl.rlim_cur), base);
+    }
+  }
+  g_nice_usable = nice_ok;
+  g_e_pin_usable = g_qos_nice && qos_policy::can_pin_e(cpu_topo::info());
+  g_qos_sched_active = g_nice_usable || g_e_pin_usable;
 }
-
-// Milder than Android's own background (+10): XNU lends a waiter's QoS to the thread it waits
-// on, which nothing here does, so a screen thread waiting on background work still gets it
-// done at a third of a processor's share under full load, not a tenth.
-constexpr int kNiceBackground = 6, kNiceUtility = 2;
 
 void qos_nice_apply(uint32_t qos) {
-  set_nice_delta(qos == 1 || qos == 2 ? kNiceBackground : qos == 3 ? kNiceUtility : 0);
+  ThreadSlot* s = ensure_self_slot();
+  if (!s) return;
+  Hold ah(s->apply_lock);
+  s->base_qos.store(qos <= qos_policy::kQosUserInteractive ? static_cast<uint8_t>(qos) : 0,
+                    std::memory_order_release);
+  apply_slot_locked(s);
 }
 
-void qos_nice_background(bool background) { set_nice_delta(background ? kNiceBackground : 0); }
+void qos_nice_background(bool background) {
+  ThreadSlot* s = ensure_self_slot();
+  if (!s) return;
+  Hold ah(s->apply_lock);
+  s->thread_bg.store(background ? 1 : 0, std::memory_order_release);
+  apply_slot_locked(s);
+}
+
+bool qos_nice_is_background() {
+  ThreadSlot* s = current_self_slot();
+  return s && s->thread_bg.load(std::memory_order_acquire) != 0;
+}
+
+void qos_nice_refresh() {
+  if (!g_qos_sched_active) return;
+  apply_slot(ensure_self_slot());
+}
+
+void qos_nice_refresh_process() {
+  if (!g_qos_sched_active) return;
+  ensure_self_slot();
+  Hold h(g_thread_slots_lock);
+  const int hi = g_thread_slots_hi.load(std::memory_order_acquire);
+  for (int i = 0; i < hi; ++i) {
+    ThreadSlot& s = g_thread_slots[i];
+    if (s.in_use.load(std::memory_order_acquire) == 0) continue;
+    Hold ah(s.apply_lock);
+    if (s.in_use.load(std::memory_order_relaxed) != 0) apply_slot_locked(&s);
+  }
+}
+
+void qos_nice_sync_process_clamp_slow() {
+  if (!g_qos_sched_active) return;
+  ThreadSlot* s = current_self_slot();
+  if (!s) {
+    const int8_t cur = proc::bg_clamp_self() ? 1 : 0;
+    if (cur == 0) {
+      t_applied_bg_clamp = 0;
+      return;
+    }
+    s = ensure_self_slot();
+    if (!s) {
+      // Slot table full: cache cur so this thread does not keep entering the slow path.
+      t_applied_bg_clamp = cur;
+      return;
+    }
+  }
+  Hold ah(s->apply_lock);
+  if (s->gen.load(std::memory_order_relaxed) != t_slot_gen ||
+      s->in_use.load(std::memory_order_relaxed) == 0) {
+    t_applied_bg_clamp = -1;
+    return;
+  }
+  apply_slot_locked(s);
+}
+
+void qos_nice_register_port(uint32_t thread_port) { (void)ensure_self_slot(thread_port); }
+
+void qos_nice_on_exec(uint32_t thread_port) {
+  // Advance image epoch before clearing stale ports so surviving pre-exec host threads
+  // (from execve / POSIX_SPAWN_SETEXEC) can neither match peer lookups nor re-publish
+  // their old Mach port names while keeping their own ThreadSlot ownership intact.
+  const uint64_t epoch = g_exec_epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+  ThreadSlot* self_slot = current_self_slot();
+  {
+    Hold h(g_thread_slots_lock);
+    const int hi = g_thread_slots_hi.load(std::memory_order_acquire);
+    for (int i = 0; i < hi; ++i) {
+      ThreadSlot& slot = g_thread_slots[i];
+      if (&slot == self_slot) continue;
+      if (slot.in_use.load(std::memory_order_relaxed) == 0) continue;
+      Hold ah(slot.apply_lock);
+      if (slot.in_use.load(std::memory_order_relaxed) != 0)
+        slot.port.store(0, std::memory_order_release);
+    }
+  }
+  ThreadSlot* s = ensure_self_slot();
+  if (!s) return;
+  Hold ah(s->apply_lock);
+  const int32_t tid = static_cast<int32_t>(syscall(SYS_gettid));
+  reset_slot_fields(*s);
+  s->exec_epoch.store(epoch, std::memory_order_release);
+  s->host_tid.store(tid, std::memory_order_relaxed);
+  s->port.store(thread_port, std::memory_order_release);
+  t_applied_bg_clamp = -1;
+  apply_slot_locked(s);
+}
+
+uint32_t bsdthread_ctl_get_qos(uint32_t kport) {
+  uint8_t qos = 0;
+  with_thread_slot(kport, [&qos](ThreadSlot& s) {
+    qos = s.base_qos.load(std::memory_order_acquire);
+  });
+  return qos_policy::encode_pthread_priority_qos(qos);
+}
+
+void bsdthread_ctl_qos_override_start(uint32_t kport, uint64_t pthread_priority, uint64_t resource) {
+  const uint8_t qos = qos_policy::decode_pthread_priority_qos(pthread_priority);
+  if (qos == 0) return;
+  with_thread_slot(kport, [qos, resource](ThreadSlot& s) {
+    const uint8_t max_ov = s.explicit_overrides.add(resource, qos);
+    s.override_qos.store(max_ov, std::memory_order_release);
+    apply_slot_locked(&s);
+  });
+}
+
+void bsdthread_ctl_qos_override_end(uint32_t kport, uint64_t resource) {
+  with_thread_slot(kport, [resource](ThreadSlot& s) {
+    const uint8_t max_ov = s.explicit_overrides.remove(resource);
+    s.override_qos.store(max_ov, std::memory_order_release);
+    apply_slot_locked(&s);
+  });
+}
+
+void bsdthread_ctl_set_self(uint64_t pthread_priority, uint64_t flags) {
+  ThreadSlot* s = ensure_self_slot();
+  if (!s) return;
+  Hold ah(s->apply_lock);
+  if (flags & (qos_policy::kPthreadSetSelfQosFlag | qos_policy::kPthreadSetSelfQosOverrideFlag)) {
+    const uint8_t req_qos = qos_policy::decode_pthread_priority_qos(pthread_priority);
+    const uint8_t ovr_qos = qos_policy::decode_pthread_priority_override_qos(pthread_priority);
+    const bool has_ovr_flag = (pthread_priority & qos_policy::kPthreadPriorityOverrideQosFlag) != 0;
+    if (flags & qos_policy::kPthreadSetSelfQosOverrideFlag) {
+      // Cooperative workers carry both req QoS and dispatch override QoS in pthread_priority_t;
+      // merge the override as a saturating max under apply_lock so concurrent dispatch overrides win.
+      if (ovr_qos != 0 && (pthread_priority & qos_policy::kPthreadPriorityCooperativeFlag) != 0) {
+        s->base_qos.store(req_qos, std::memory_order_release);
+        const uint8_t cur = s->dispatch_override_qos.load(std::memory_order_relaxed);
+        if (ovr_qos > cur) s->dispatch_override_qos.store(ovr_qos, std::memory_order_release);
+      }
+    } else if (!has_ovr_flag) {
+      s->base_qos.store(req_qos, std::memory_order_release);
+    }
+  } else if (flags == 0 && pthread_priority != 0 &&
+             (pthread_priority & qos_policy::kPthreadPriorityOverrideQosFlag) == 0) {
+    s->base_qos.store(qos_policy::decode_pthread_priority_qos(pthread_priority),
+                      std::memory_order_release);
+  }
+  if (flags & qos_policy::kPthreadSetSelfTimeshareFlag) {
+    s->rt_policy.store(0, std::memory_order_release);
+  }
+  apply_slot_locked(s);
+}
+
+void bsdthread_ctl_qos_override_reset() {
+  // XNU BSDTHREAD_CTL_QOS_OVERRIDE_RESET clears only the workqueue dispatch override,
+  // leaving explicit QOS_OVERRIDE_START overrides intact until their matching END calls.
+  ThreadSlot* s = ensure_self_slot();
+  if (!s) return;
+  Hold ah(s->apply_lock);
+  s->dispatch_override_qos.store(0, std::memory_order_release);
+  apply_slot_locked(s);
+}
+
+void bsdthread_ctl_qos_override_dispatch(uint32_t kport, uint64_t pthread_priority) {
+  const uint8_t qos = qos_policy::decode_pthread_priority_qos(pthread_priority);
+  with_thread_slot(kport, [qos](ThreadSlot& s) {
+    if (qos == 0) {
+      s.dispatch_override_qos.store(0, std::memory_order_release);
+    } else {
+      const uint8_t cur = s.dispatch_override_qos.load(std::memory_order_relaxed);
+      if (qos > cur) s.dispatch_override_qos.store(qos, std::memory_order_release);
+    }
+    apply_slot_locked(&s);
+  });
+}
+
+// Weak-referenced by kernel/mig.cpp so host tests linking mig.o without threads.o still link.
+bool mig_thread_policy_set(uint32_t thread_port, uint32_t flavor, const uint32_t* info,
+                           uint32_t count) {
+  if (flavor == 1 /*THREAD_STANDARD_POLICY / THREAD_EXTENDED_POLICY*/) {
+    if (count > 0 && !info) return false;
+    with_thread_slot(thread_port, [](ThreadSlot& s) {
+      // Both THREAD_STANDARD_POLICY (count == 0) and THREAD_EXTENDED_POLICY (count >= 1)
+      // leave real-time mode in XNU.
+      s.rt_policy.store(0, std::memory_order_release);
+      apply_slot_locked(&s);
+    });
+    return true;
+  }
+  if (flavor == 2 /*THREAD_TIME_CONSTRAINT_POLICY*/ ||
+      flavor == 10 /*THREAD_TIME_CONSTRAINT_WITH_PRIORITY_POLICY*/) {
+    qos_policy::RtPolicyParams rt{};
+    if (!qos_policy::decode_rt_policy(flavor, info, count, &rt)) return false;
+    with_thread_slot(thread_port, [&rt](ThreadSlot& s) {
+      s.rt_period = rt.period;
+      s.rt_computation = rt.computation;
+      s.rt_constraint = rt.constraint;
+      s.rt_preemptible = rt.preemptible;
+      s.rt_priority = rt.priority;
+      s.rt_policy.store(1, std::memory_order_release);
+      apply_slot_locked(&s);
+    });
+    return true;
+  }
+  if (flavor == 5 /*THREAD_BACKGROUND_POLICY*/) {
+    if (!info || count < 1) return false;
+    with_thread_slot(thread_port, [info](ThreadSlot& s) {
+      s.thread_bg.store(qos_policy::decode_thread_bg_policy(info[0]) ? 1 : 0,
+                        std::memory_order_release);
+      apply_slot_locked(&s);
+    });
+    return true;
+  }
+  return true;
+}
+
+bool mig_thread_policy_get(uint32_t thread_port, uint32_t flavor, uint32_t* info,
+                           uint32_t* is_default) {
+  bool handled = false;
+  with_thread_slot(thread_port, [flavor, info, is_default, &handled](ThreadSlot& s) {
+    if (flavor == 1 /*THREAD_EXTENDED_POLICY*/) {
+      // Per XNU thread_policy.c, RT threads report default timeshare=1 with is_default=1.
+      info[0] = 1;
+      *is_default = s.rt_policy.load(std::memory_order_acquire) != 0 ? 1u : 0u;
+      handled = true;
+    } else if (flavor == 2 /*THREAD_TIME_CONSTRAINT_POLICY*/ ||
+               flavor == 10 /*THREAD_TIME_CONSTRAINT_WITH_PRIORITY_POLICY*/) {
+      if (s.rt_policy.load(std::memory_order_acquire) != 0) {
+        info[0] = s.rt_period;
+        info[1] = s.rt_computation;
+        info[2] = s.rt_constraint;
+        info[3] = s.rt_preemptible;
+        if (flavor == 10) info[4] = s.rt_priority;
+        *is_default = 0;
+        handled = true;
+      }
+    } else if (flavor == 5 /*THREAD_BACKGROUND_POLICY*/) {
+      info[0] = qos_policy::encode_thread_bg_policy(
+          s.thread_bg.load(std::memory_order_acquire) != 0);
+      handled = true;
+    }
+  });
+  return handled;
+}
+
+void mig_qos_nice_refresh() { qos_nice_refresh_process(); }
 
 namespace {
 
@@ -84,6 +551,7 @@ struct Start {
   uint32_t sigmask = 0;       // creator's Darwin signal mask (0 for workqueue threads)
   sem_t* ready = nullptr;     // only bsdthread_create waits for a live thread port
   bool suspended = false;     // PTHREAD_START_SUSPENDED: held until thread_resume
+  uint8_t initial_qos = 0;    // XNU THREAD_QOS_* from bsdthread_create flags
 };
 void park_until_request(Worker* w);
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r);
@@ -97,9 +565,10 @@ void* host_thread_main(void* arg) {
   th->thread_port_key = s.port_key;
   __atomic_store_n(&th->thread_port, s.port, __ATOMIC_RELEASE);
   ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);
-  // A thread made by a background worker has its niceness: a plain thread starts at the
-  // process's own (a worker's is set as it takes its work).
-  if (!s.worker) qos_nice_apply(0);
+  // Register the new thread's slot with applied_e_pinned = -1 so its first scheduling apply
+  // always reconciles Linux affinity, even if the creator's mask changed right before pthread_create.
+  (void)ensure_self_slot(s.port);
+  if (!s.worker) qos_nice_apply(s.initial_qos);
   if (s.worker) {
     t_worker = s.worker;
     // A new workqueue thread: build its upcall here, where waiting is allowed.
@@ -124,6 +593,7 @@ void* host_thread_main(void* arg) {
   if (s.ready) sem_post(s.ready);
   for (int32_t c; hold && (c = __atomic_load_n(&th->suspend_count, __ATOMIC_SEQ_CST)) > 0;)
     futex(&th->suspend_count, FUTEX_WAIT_PRIVATE, c);
+  if (hold) qos_nice_sync_process_clamp(proc::bg_clamp_self());
   idroid_enter_guest_regs(&s.regs.x[0]);
 }
 
@@ -175,8 +645,8 @@ bool is_constrained(const Request& rq) {
 }
 
 uint32_t upcall_from_priority(uint64_t pp) {
-  uint32_t qos_bits = static_cast<uint32_t>((pp >> 8) & 0x3fff);
-  uint32_t qos = qos_bits ? static_cast<uint32_t>(__builtin_ctz(qos_bits)) + 1 : 4;  // default
+  const uint8_t decoded = qos_policy::decode_pthread_priority_qos(pp);
+  const uint32_t qos = decoded ? decoded : qos_policy::kQosDefault;
   uint32_t f = 0x00040000 /*NEWSPI*/ | 0x00004000 /*PRIO_QOS*/ | (qos & 0xfff);
   if (pp & 0x80000000ull) f |= 0x00010000;  // OVERCOMMIT
   // The cooperative pool (Swift concurrency): the worker must come up marked as such,
@@ -258,9 +728,9 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
   r.x[4] = flags | 0x00200000 /*TSD_BASE_SET*/ | (reuse ? 0x00020000 /*REUSE*/ : 0);
   r.x18 = self + g_reg.tsd_offset;
   *out = r;
-  // (On the worker's own thread: its start, or its return for more work.) The manager
-  // thread carries no QoS: the process's own niceness.
-  qos_nice_apply((flags & 0x00004000 /*PRIO_QOS*/) ? (flags & 0xfff) : 0);
+  // (On the worker's own thread: its start, or its return for more work.) Clear any
+  // transient override/BG state from the previous work item and apply the new QoS.
+  qos_nice_wq_apply((flags & 0x00004000 /*PRIO_QOS*/) ? (flags & 0xfff) : 0, w.port);
   return true;
 }
 
@@ -346,6 +816,11 @@ void sync_worker_port(ThreadHost* th, Worker* w) {
     if (w->serving_wl && w->serving_wl != ~0ull)
       kevent::workloop_rebind_thread(w->serving_wl, old_port, cur);
     w->port = cur;
+    if (ThreadSlot* s = current_self_slot()) {
+      if (s->exec_epoch.load(std::memory_order_acquire) ==
+          g_exec_epoch.load(std::memory_order_acquire))
+        s->port.store(cur, std::memory_order_release);
+    }
   }
 }
 
@@ -438,9 +913,8 @@ bool park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
 void workloop_request(uint64_t id, int32_t qos) {
   // Called with the kevent lock held; one request per idle workloop (it is marked as
   // being served when a thread collects it).
-  uint32_t q = 4;
-  uint32_t qos_bits = static_cast<uint32_t>((static_cast<uint32_t>(qos) >> 8) & 0x3fff);
-  if (qos_bits) q = static_cast<uint32_t>(__builtin_ctz(qos_bits)) + 1;
+  const uint8_t decoded = qos_policy::decode_pthread_priority_qos(static_cast<uint32_t>(qos));
+  const uint32_t q = decoded ? decoded : qos_policy::kQosDefault;
   ILOG(kTrap, "  workq: workloop %#llx request qos %u", (unsigned long long)id, q);
   Hold h(g_wq_lock);
   Request rq{0x00040000 | 0x00004000 | q | kFlagKevent | kFlagWorkloop, id};
@@ -449,9 +923,27 @@ void workloop_request(uint64_t id, int32_t qos) {
 
 void reset_after_fork() {
   t_worker = nullptr;
-  // The child's one thread may be a background worker's copy: the process's own niceness.
-  t_nice = INT_MIN;
-  qos_nice_apply(0);
+  t_slot = nullptr;
+  t_slot_gen = 0;
+  t_applied_bg_clamp = -1;
+  new (&g_thread_slots_lock) Lock();
+  // Only wipe slots ever touched in the parent to avoid faulting untouched CoW pages.
+  const int hi = g_thread_slots_hi.load(std::memory_order_acquire);
+  const int n = hi < 0 ? 0 : (hi > kMaxThreadSlots ? kMaxThreadSlots : hi);
+  for (int i = 0; i < n; ++i) {
+    auto& s = g_thread_slots[i];
+    new (&s.apply_lock) Lock();
+    s.gen.fetch_add(1, std::memory_order_relaxed);
+    s.in_use.store(0, std::memory_order_relaxed);
+    reset_slot_fields(s, /*after_fork=*/true);
+  }
+  g_thread_slots_hi.store(0, std::memory_order_relaxed);
+  if (g_qos_sched_active) {
+    if (ThreadSlot* s = ensure_self_slot()) {
+      Hold ah(s->apply_lock);
+      apply_slot_locked(s);
+    }
+  }
   new (&g_wq_lock) Lock();
   g_idle = nullptr;
   g_nworkers = 0;
@@ -460,6 +952,23 @@ void reset_after_fork() {
   g_kevent_requested[0].store(false);
   g_kevent_requested[1].store(false);
   g_manager_busy.store(false);  // The parent's event manager cannot collect for the child.
+  threads_retired_reset();
+}
+
+void reset_on_exec() {
+  // kill_others() leaves sibling host threads alive, so never reconstruct g_thread_slots_lock
+  // or recycle live slots here; exec_image() resets self and clears stale ports under lock.
+  t_worker = nullptr;
+  {
+    Hold h(g_wq_lock);
+    g_idle = nullptr;
+    g_nworkers = 0;
+    g_constrained = 0;
+    g_npending = 0;
+    g_kevent_requested[0].store(false);
+    g_kevent_requested[1].store(false);
+    g_manager_busy.store(false);
+  }
   threads_retired_reset();
 }
 
@@ -478,12 +987,13 @@ void kevent_request(bool manager) {
                                : (0x00040000 | 0x00004000 | 4 | kFlagKevent)});
 }
 
-int spawn(const GuestRegs& r, uint32_t port, bool suspended) {
+int spawn(const GuestRegs& r, uint32_t port, bool suspended, uint8_t initial_qos) {
   sem_t ready;
   if (sem_init(&ready, 0, 0)) return errno;
   auto* s = new Start{r, port, ipc::kobject_key(port, mig::Kobj::kThread)};
   s->ready = &ready;
   s->suspended = suspended;
+  s->initial_qos = initial_qos;
   if (ThreadHost* cur = current_thread()) s->sigmask = cur->guest_sigmask;
   pthread_attr_t attr;
   pthread_attr_init(&attr);
@@ -509,6 +1019,7 @@ int spawn(const GuestRegs& r, uint32_t port, bool suspended) {
 trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   uint32_t flags = static_cast<uint32_t>(a[4]);
   if (!(flags & 0x01000000)) return trap::Sys::fail(darwin::EINVAL_);  // PTHREAD_START_CUSTOM
+  const uint8_t initial_qos = qos_policy::decode_bsdthread_create_qos(flags);
   const bool suspended = flags & 0x20000000u;                          // PTHREAD_START_SUSPENDED
   flags &= ~0x20000000u;
   flags |= 0x10000000;                                                 // TSD_BASE_SET
@@ -525,7 +1036,7 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   r.x18 = a[3] + g_reg.tsd_offset;
   ILOG(kTrap, "  bsdthread_create: port %#x pthread %#llx sig %#llx flags %#x", port,
        (unsigned long long)a[3], (unsigned long long)*reinterpret_cast<uint64_t*>(a[3]), flags);
-  if (int err = spawn(r, port, suspended)) {
+  if (int err = spawn(r, port, suspended, initial_qos)) {
     ipc::kobject_destroy(port);
     ipc::port_deallocate(port);
     return trap::Sys::fail(darwin::err(err));
@@ -537,6 +1048,9 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
 trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a) {
   if (a[0] && a[1]) vm::deallocate(a[0], a[1]);
   if (a[3]) ipc::semaphore_signal(static_cast<uint32_t>(a[3]), false);
+  // Release our scheduling slot before dropping the thread port or parking the main thread
+  // in dispatch_main so recycled thread ports never alias an exited or parked slot.
+  release_self_slot();
   // The thread is gone: so is its port, and the right libpthread kept for it (a[2]) is
   // released, as XNU does here.
   if (a[2]) {

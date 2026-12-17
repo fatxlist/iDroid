@@ -15,6 +15,7 @@
 #include "log.h"
 #include "signals.h"
 #include "proc.h"
+#include "threads.h"
 #include "vm.h"
 
 namespace idroid::trap {
@@ -177,6 +178,10 @@ static void call(ucontext_t* uc) {
 void dispatch(ucontext_t* uc) {
   proc::stay_if_ending();
   call(uc);
+  // Pick up cross-process bg_clamp transitions (e.g. runningboardd foreground/background)
+  // before returning to guest code; skipped outright when host QoS scheduling is inactive.
+  if (threads::g_qos_sched_active)
+    threads::qos_nice_sync_process_clamp_active(proc::bg_clamp_self());
   proc::stay_if_ending();
 }
 
