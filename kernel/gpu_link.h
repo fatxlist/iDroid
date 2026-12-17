@@ -127,7 +127,7 @@ inline constexpr uint32_t kShownMax = 5;
 
 enum class SwapResult : uint64_t {
   Separate,    // use the three individual requests
-  WaitFailed,  // only the wait was attempted
+  WaitFailed,  // the render wait failed
   Panel,       // waited, host declined the picture
   Held,        // host still needs the surface
   Copied,      // caller must send the release
@@ -136,10 +136,15 @@ enum class SwapResult : uint64_t {
 
 // The host may release a surface only once the window has its own copy.
 template <class Wait, class Present, class Signal>
-SwapResult run_swap(Wait wait, Present present, Signal signal) {
-  if (!wait()) return SwapResult::WaitFailed;
+SwapResult run_swap(Wait wait, Present present, Signal signal, bool ordered_copy = false) {
+  // A device that queues the copy behind all writers supplies the ordering itself.
+  // The CPU panel still needs the producer event if the device declines the picture.
+  if (!ordered_copy && !wait()) return SwapResult::WaitFailed;
   uint64_t copied = 0;
-  if (!present(&copied)) return SwapResult::Panel;
+  if (!present(&copied)) {
+    if (ordered_copy && !wait()) return SwapResult::WaitFailed;
+    return SwapResult::Panel;
+  }
   if (!copied) return SwapResult::Held;
   return signal() ? SwapResult::Released : SwapResult::Copied;
 }

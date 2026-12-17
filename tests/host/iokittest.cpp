@@ -929,7 +929,7 @@ static void* use_services(void* arg) {
 
 static void test_swap() {
   using Result = gpulink::SwapResult;
-  auto check = [](bool ready, bool shown, bool copy, bool signaled, Result want, int calls) {
+  auto check = [](bool ready, bool shown, bool copy, bool signaled, Result want, int calls, bool ordered = false) {
     int order = 0;
     auto got = gpulink::run_swap(
         [&] { order = order * 10 + 1; return ready; },
@@ -938,7 +938,7 @@ static void test_swap() {
           *copied = copy;
           return shown;
         },
-        [&] { order = order * 10 + 3; return signaled; });
+        [&] { order = order * 10 + 3; return signaled; }, ordered);
     expect("swap result", static_cast<int32_t>(got), static_cast<int32_t>(want));
     expect("swap call order", order, calls);
   };
@@ -947,6 +947,10 @@ static void test_swap() {
   check(true, true, false, true, Result::Held, 12);
   check(true, true, true, false, Result::Copied, 123);
   check(true, true, true, true, Result::Released, 123);
+  check(true, true, true, true, Result::Released, 23, true);
+  check(true, true, false, true, Result::Held, 2, true);
+  check(true, false, false, true, Result::Panel, 21, true);
+  check(false, false, false, true, Result::WaitFailed, 21, true);
 }
 
 int main() {

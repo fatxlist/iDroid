@@ -217,6 +217,7 @@ struct Record {
 constexpr uint32_t kRecordMagic = 0x56444749;
 
 bool g_verbose = false;
+bool g_ordered_copy = false;  // Paired with reims-vgpu before the device starts.
 bool g_trace = false;  // --trace: a line for each command buffer the GPU completed, with what it holds
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
@@ -675,12 +676,13 @@ class Host {
                 if (g_verbose) ready = trace_now_ms();
                 return present(static_cast<uint32_t>(rq.in[0]), copied, rq.in[1], rq.in[2],
                                rq.scalars_in == 10 ? static_cast<uint32_t>(rq.in[8]) : 0,
-                               rq.scalars_in == 10 ? rq.in[9] : 0) == kIOReturnSuccess;
+                               rq.scalars_in == 10 ? rq.in[9] : 0,
+                               g_ordered_copy ? rq.in[5] : 0) == kIOReturnSuccess;
               },
               [&] {
                 if (g_verbose) copied_at = trace_now_ms();
                 return display_signal(rq.in[6], rq.in[7]) == kIOReturnSuccess;
-              });
+              }, g_ordered_copy);
           rp.out[0] = static_cast<uint64_t>(result);
           if (g_verbose && result == gpulink::SwapResult::Released)
             swaps.note(start, ready, copied_at, trace_now_ms());
@@ -3602,7 +3604,7 @@ class Host {
   // of once the frame is on the glass (kShown); `not_before_ns`, where nonzero, the time the
   // screen is not to show the picture before.
   int32_t present(uint32_t surface, uint64_t* copied, uint64_t since_ns, uint64_t period_ns, uint32_t swap,
-                  uint64_t not_before_ns) {
+                  uint64_t not_before_ns, uint64_t render_ms = 0) {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
     if (surface == 0) {
@@ -3631,7 +3633,8 @@ class Host {
     // while the layer is hidden that drops it.
     display_out_->note_presented(swap, not_before_ns);
     const uint64_t seqno = post_present(surface);
-    const CopyState state = copies_.wait(hold, seqno, std::chrono::milliseconds(kPresentDrawnMs));
+    const uint64_t timeout_ms = kPresentDrawnMs + render_ms;
+    const CopyState state = copies_.wait(hold, seqno, std::chrono::milliseconds(timeout_ms));
     if (state == CopyState::kRefused) {
       display_out_->forget_presented(swap);
       return kIOReturnUnsupported;
@@ -3640,7 +3643,7 @@ class Host {
     if (drawn)
       *copied = 1;
     else if (++presents_not_drawn_ <= 10 || presents_not_drawn_ % 256 == 0)
-      say("the display: no copy of surface %u's present after %d ms (%llu so far)", surface, kPresentDrawnMs,
+      say("the display: no copy of surface %u's present after %llu ms (%llu so far)", surface, (unsigned long long)timeout_ms,
           (unsigned long long)presents_not_drawn_.load());
     hold.unlock();
     if (since_ns && period_ns && g_frame_hint) {
@@ -3979,6 +3982,8 @@ int main(int argc, char** argv) {
       break;
     }
   }
+  const char* ordered = getenv("IDROID_PRESENT_AT_COMMIT");
+  g_ordered_copy = ordered && !strcmp(ordered, "1");
   if (argc - arg != 1) {
     fprintf(stderr,
             "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"

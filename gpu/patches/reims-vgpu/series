@@ -36,3 +36,5 @@ Android-run-command-buffer-decoders-at-render-priori.patch
 Collect-deferred-pipeline-answers-in-a-single-table-.patch
 bundle-unify-separate-depth-and-stencil-attachments-.patch
 Allow-registering-external-dma-bufs-for-host-ranges-.patch
+graphics-show-a-present-once-its-writers-are-committ.patch
+graphics-gate-the-earlier-present-on-Pixel-host-opt-.patch
