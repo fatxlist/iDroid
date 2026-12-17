@@ -54,6 +54,7 @@ EXPECTED_HOST_ORDER = [
     "kerneliotest",
     "plainformtest",
     "panelreadtest",
+    "displaysockettest",
     "regiontest",
     "acmtest",
     "akstest",
