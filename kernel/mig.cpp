@@ -1608,34 +1608,14 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       return 0;
     }
     case gen::MIG_task_policy_set: {
-      // (flavor, policy_infoCnt, policy_info[...]): honor TASK_SUPPRESSION_POLICY (3)
-      // on macOS and TASK_BASE_QOS_POLICY (8) for the target task's bg_clamp.
+      // iOS accepts TASK_BASE_QOS_POLICY and rejects TASK_SUPPRESSION_POLICY.
       if (kind == Kobj::kTask && rq.data_size >= 8) {
         uint32_t flavor = arg<uint32_t>(rq, 0);
         uint32_t cnt = arg<uint32_t>(rq, 4);
         uint32_t avail = (rq.data_size - 8) / 4;
         if (flavor == 3 /*TASK_SUPPRESSION_POLICY*/) {
-          // XNU rejects TASK_SUPPRESSION_POLICY on embedded targets and requires all 16
-          // fields with valid latency/throughput QoS tiers (osfmk/kern/task_policy.c).
-          if (!identity::mac() || cnt < qos_policy::kTaskSuppressionPolicyCount || cnt > avail) {
-            n = r.simple(KERN_INVALID_ARGUMENT);
-            return 0;
-          }
-          uint32_t words[qos_policy::kTaskSuppressionPolicyCount] = {};
-          memcpy(words, rq.data + 8, sizeof words);
-          bool bg = false;
-          if (!qos_policy::decode_task_suppression_bg(
-                  words, qos_policy::kTaskSuppressionPolicyCount, &bg)) {
-            n = r.simple(KERN_INVALID_ARGUMENT);
-            return 0;
-          }
-          if (proc::mig_set_bg_clamp_task) {
-            int target_task = resolve_task();
-            if (target_task >= 0) {
-              bool is_self = proc::mig_set_bg_clamp_task(target_task, qos_policy::kBgSuppression, bg);
-              if (is_self && threads::mig_qos_nice_refresh) threads::mig_qos_nice_refresh();
-            }
-          }
+          n = r.simple(KERN_INVALID_ARGUMENT);
+          return 0;
         } else if (flavor == 8 /*TASK_BASE_QOS_POLICY*/) {
           if (cnt < 2 || cnt > avail) {
             n = r.simple(KERN_INVALID_ARGUMENT);
