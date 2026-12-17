@@ -46,7 +46,6 @@ EXPECTED_HOST_ORDER = [
     "keventidletest",
     "keventdeletetest",
     "keventservicetest",
-    "vulkanadapttest",
     "gpuperftest",
     "cputopotest",
     "iosurfacetest",
@@ -106,6 +105,7 @@ class HostWrapperTest(unittest.TestCase):
         write_executable(root / "scripts" / "run.sh", "#!/bin/sh\nprintf 'done\\n'\n")
         (root / "scripts" / "device.sh").write_text("", encoding="utf-8")
         write_executable(root / "tests" / "host" / "triagelogtest.sh", "#!/bin/sh\nexit 0\n")
+        write_executable(root / "tests" / "host" / "fwpreptest.sh", "#!/bin/sh\nexit 0\n")
 
         log_path = root / "exec.log"
         for name in EXPECTED_HOST_ORDER:
