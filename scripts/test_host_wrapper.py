@@ -24,6 +24,7 @@ EXPECTED_HOST_ORDER = [
     "waittest",
     "rlimittest",
     "socktest",
+    "netiftest",
     "stattest",
     "xattrtest",
     "bundletest",
