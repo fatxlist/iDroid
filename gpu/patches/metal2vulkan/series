@@ -60,3 +60,6 @@ Reuse-dominating-pixel-center-interpolations.patch
 Runtime-enable-VK_EXT_host_image_copy-and-VK_KHR_pip.patch
 Runtime-add-host_image_copy-pipeline_binary-cache-an.patch
 Runtime-discard-memoryless-depth-stencil-and-dynamic.patch
+Runtime-keep-image-creation-rollback-handles-inline.patch
+Runtime-skip-impossible-whole-allocation-scans.patch
+Runtime-return-empty-units-after-racing-placements.patch
