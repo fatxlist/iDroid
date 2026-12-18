@@ -5,8 +5,9 @@ package dev.idroid.panel;
 final class PhoneDisplay {
     static final String PREFS = "phone-display", WIDTH = "points", SCALE = "scale";
     static final String PIXEL_PERFECT = "pixel-perfect";
+    static final int DEFAULT_WIDTH = 360, DEFAULT_SCALE = 3;
     static final int AUTO = -1;
-    static final int[] WIDTHS = {320, 346, 390, 406, 460, 520};
+    static final int[] WIDTHS = {320, 346, 360, 390, 406, 460, 520};
     private final int shortSide, longSide;
     final int points, quality, scale, width, height;
 

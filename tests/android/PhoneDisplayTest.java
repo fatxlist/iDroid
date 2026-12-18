@@ -32,6 +32,15 @@ public final class PhoneDisplayTest {
         if (!new PhoneDisplay(406, 2).spec().equals("812x1756@2")) throw new AssertionError();
         if (!new PhoneDisplay(406, 3, false, 1220, 2712).spec().equals("1218x2706@3"))
             throw new AssertionError("406 pt on a tall phone");
+        for (boolean saving : new boolean[]{false, true}) {
+            PhoneDisplay pixel = new PhoneDisplay(PhoneDisplay.DEFAULT_WIDTH, PhoneDisplay.DEFAULT_SCALE,
+                    saving, 1080, 2424);
+            if (!pixel.spec().equals("1080x2424@3")) throw new AssertionError(pixel.spec());
+            PhoneDisplay old = new PhoneDisplay(390, 3, saving, 1080, 2424);
+            if (!old.spec().equals("1170x2628@3")) throw new AssertionError(old.spec());
+            if (!old.effective(java.util.Arrays.asList("--phone-display", pixel.spec())).spec().equals(pixel.spec()))
+                throw new AssertionError("native override");
+        }
         checkNativeRim();
         PhoneDisplay stock = new PhoneDisplay(390, 3);
         if (stock.effective(java.util.Collections.emptyList()) != null) throw new AssertionError();

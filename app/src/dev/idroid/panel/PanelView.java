@@ -647,7 +647,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     private void refreshPixelPerfect(SharedPreferences prefs) {
-        boolean enabled = prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, false);
+        boolean enabled = Device.pixelPerfect(prefs);
         if (enabled == pixelPerfect) return;
         cancelTouches();
         pixelPerfect = enabled;

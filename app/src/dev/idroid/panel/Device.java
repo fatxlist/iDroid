@@ -84,13 +84,19 @@ enum Device {
         return new File(c.getFilesDir(), "root/sbin/launchd").exists();
     }
 
+    static boolean pixelPerfect(android.content.SharedPreferences prefs) {
+        boolean nativeMode = prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH) == 360
+                && prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE) == 3;
+        return prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, nativeMode);
+    }
+
     /** Resolve the same physical panel for the settings preview and both guest renderers. */
     static PhoneDisplay phoneDisplay(Context c, int points, int quality) {
         android.hardware.display.DisplayManager dm = c.getSystemService(android.hardware.display.DisplayManager.class);
-        android.view.Display d = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
+        android.view.Display d = dm == null ? null : dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
         android.view.Display.Mode mode = d == null ? null : d.getMode();
-        int w = mode == null ? 0 : mode.getPhysicalWidth();
-        int h = mode == null ? 0 : mode.getPhysicalHeight();
+        int w = mode == null ? 1080 : mode.getPhysicalWidth();
+        int h = mode == null ? 2424 : mode.getPhysicalHeight();
         android.os.PowerManager power = c.getSystemService(android.os.PowerManager.class);
         return new PhoneDisplay(points, quality, power != null && power.isPowerSaveMode(),
                 Math.min(w, h), Math.max(w, h));
