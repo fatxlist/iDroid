@@ -789,6 +789,39 @@ int main() {
 
   close(server);
   close(client);
+  // Network.framework can hand connectx a scatter/gather first write.
+  // An invalid vector must fail before changing the socket state.
+  {
+    struct Endpoints { uint32_t srcif; uint64_t src; uint32_t src_len; uint64_t dst; uint32_t dst_len; };
+    *P<Endpoints>(6000) = {0, 0, 0, G(kAddr), 16};
+    memcpy(gmem + kData, "hello", 5);
+    auto* vec = P<iovec>(6104);
+    vec[0] = {gmem + kData, 2};
+    vec[1] = {nullptr, 3};
+    auto fd = call(B_socket, {2, SOCK_STREAM, 0}).v0;
+    auto dial = [&] { return call(B_connectx, {fd, G(6000), 0, 0, G(6104), 2, G(6200), G(6216)}); };
+    check("connectx validates the complete vector before connect", dial().err == darwin::EFAULT_);
+    vec[1].iov_base = gmem + kData + 2;
+    auto connected = dial();
+    check("connectx reports first write", !connected.err && *P<size_t>(6200) == 5 && *P<uint32_t>(6216) == 1);
+    if (!connected.err) {
+      int peer = accept(listener, nullptr, nullptr);
+      char got[5]{};
+      check("connectx sends initial bytes in vector order",
+            peer >= 0 && recv(peer, got, sizeof got, MSG_DONTWAIT) == 5 && !memcmp(got, "hello", 5));
+      if (peer >= 0) close(peer);
+    }
+    close(static_cast<int>(fd));
+
+    fd = call(B_socket, {2, SOCK_DGRAM, 0}).v0;
+    // 127.0.0.1 is rewritten to a private Unix socket before connect.
+    darwin_in(kAddr, htons(443), htonl(0x7f000002u));
+    strcpy(g_exe_path, "/usr/libexec/idroid-installd");
+    check("connectx with QUIC initial data takes the normal TCP fallback",
+          dial().err == darwin::err(ENETUNREACH));
+    strcpy(g_exe_path, "/data/local/tmp/idroid/socktest");
+    close(static_cast<int>(fd));
+  }
   close(listener);
 
   // Verify Darwin socket options and batched sendmsg_x / recvmsg_x datagrams.

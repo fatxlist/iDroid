@@ -34,12 +34,17 @@ int main() {
     auto result = net_mib(name, 6, reinterpret_cast<uint64_t>(bytes), reinterpret_cast<uint64_t>(&size));
     return result.err ? UINT64_MAX : size;
   };
-  if (!fixture.routed() || dump() != 0) {
-    fprintf(stderr, "NET_RT_DUMP published nondefault omitted: FAILED\n"); return 1;
+  // A live VPN source without a full /0 still uses Android for egress.
+  // The direct route names en0 (AF_LINK), with no RTF_GATEWAY.
+  if (!fixture.routed() || dump() != 144 || (bytes[8] & 2) ||
+      bytes[109] != 18 || bytes[110] != 4) {
+    fprintf(stderr, "NET_RT_DUMP effective direct path: FAILED\n"); return 1;
   }
   fixture.flags |= 1;
   if (!fixture.routed() || dump() != 144 || bytes[2] != 5 || bytes[3] != 4) return 2;
+  fixture.gateway = 0x0100000a;
+  if (dump() != 140 || !(bytes[8] & 2) || bytes[109] != 2) return 4;
   fixture.addr = 0;
   if (fixture.routed() || dump() != 0) return 3;
-  puts("route interface replay: 3 cases ok");
+  puts("route interface replay: 4 cases ok");
 }

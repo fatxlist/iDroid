@@ -99,7 +99,14 @@ uint32_t ipv4_source(uint32_t destination) {
 
 NetIfInfo net_if_info() {
   const auto route = network_route();
-  if (!route.addr || route.published) return {route.addr, route.mask, route.gateway, (route.flags & 1) != 0};
+  if (!route.routed()) return {};
+  if (route.published) {
+    // Android routes every guest socket. en0 is the single effective path,
+    // even when a VPN excludes some prefixes or LinkProperties omits /0.
+    // network_route() has already matched this record to a live UDP source.
+    // Expose the same path as NECP without inventing a next-hop address.
+    return {route.addr, route.mask, (route.flags & 1) ? route.gateway : 0u, true};
+  }
   NetIfInfo info{route.addr};
   const uint32_t dest = htonl(0xc0000201);
 

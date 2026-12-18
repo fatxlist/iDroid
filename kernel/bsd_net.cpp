@@ -2559,7 +2559,8 @@ Sys connect_socket(int fd, Address& dst) {
                      (dst.storage.ss_family == AF_INET6 &&
                       reinterpret_cast<sockaddr_in6*>(dst.ptr())->sin6_port == htons(443));
   const bool diagnostic = https && !strcmp(g_exe_path, "/usr/libexec/idroid-installd");
-  if (https && (diagnostic || std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking"))) {
+  const bool webkit = https && std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking");
+  if (diagnostic || webkit) {
     int type = 0;
     socklen_t length = sizeof type;
     if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM) {
@@ -2581,6 +2582,16 @@ Sys connect_socket(int fd, Address& dst) {
   }
   if (diagnostic) logf("network check: IPv%d connect result=%d",
                        dst.storage.ss_family == AF_INET ? 4 : 6, static_cast<int>(result.err));
+  if (webkit) {
+    // Surface initial connection state without logging destinations or payloads.
+    static std::atomic<unsigned> samples{0};
+    if (samples.fetch_add(1, std::memory_order_relaxed) < 4) {
+      auto route = network_route();
+      logf("WebKit HTTPS: IPv%d connect=%d, live=%d, matched=%d, default flag=%d",
+           dst.storage.ss_family == AF_INET ? 4 : 6, static_cast<int>(result.err),
+           route.routed(), route.published, static_cast<int>(route.flags & 1));
+    }
+  }
   if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
   else kevent::socket_ready(fd);
   return result;
@@ -4364,7 +4375,28 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       if (a[7] && !vm::range_in_guest(a[7], sizeof(uint32_t))) { *out = Sys::fail(d::EFAULT_); return true; }
       Endpoints ep;
       memcpy(&ep, gp<void>(a[1]), sizeof ep);
-      if ((ep.srcif && ep.srcif != kInterfaceIndex) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }
+      if (ep.srcif && ep.srcif != kInterfaceIndex) { *out = Sys::fail(d::ENOTSUP_); return true; }
+      // Network.framework may supply its first write with connectx. Fall
+      // back to connect + sendmsg, without enabling TCP Fast Open.
+      // Snapshot descriptors before connect can block. No guest data is
+      // queued on EINPROGRESS, so the caller still owns all unsent bytes.
+      std::vector<iovec> initial;
+      if (a[5]) {
+        if (a[5] > 1024) { *out = Sys::fail(d::EINVAL_); return true; }
+        int type = 0;
+        socklen_t len = sizeof type;
+        if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len)) { *out = Sys::fail(d::err(errno)); return true; }
+        if (type != SOCK_STREAM && type != SOCK_DGRAM) { *out = Sys::fail(d::ENOTSUP_); return true; }
+        initial.resize(a[5]);
+        if (!copy_in(initial.data(), a[4], initial.size() * sizeof(iovec))) {
+          *out = Sys::fail(d::EFAULT_); return true;
+        }
+        for (const auto& v : initial) {
+          if (v.iov_len && !vm::range_in_guest(reinterpret_cast<uint64_t>(v.iov_base), v.iov_len)) {
+            *out = Sys::fail(d::EFAULT_); return true;
+          }
+        }
+      }
       Address dst, src;
       int e = dst.read(ep.dst, ep.dst_len);
       if (!e && ep.src) {
@@ -4377,7 +4409,17 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       if (!e) e = lo_route(fd, dst, false, &done);
       *out = e ? Sys::fail(e) : lo_connected(fd, dst, connect_socket(fd, dst));
       if (!out->err || out->err == d::EINPROGRESS_) {
-        if (a[6]) *gp<size_t>(a[6]) = 0;
+        size_t written = 0;
+        if (!out->err && !initial.empty()) {
+          msghdr msg{};
+          msg.msg_iov = initial.data();
+          msg.msg_iovlen = initial.size();
+          threads::BlockingGuard bg(threads::fd_may_block(fd));
+          ssize_t n = sendmsg(fd, &msg, MSG_NOSIGNAL);
+          if (n < 0) *out = Sys::fail(d::err(errno));
+          else written = static_cast<size_t>(n);
+        }
+        if (a[6]) memcpy(gp<void>(a[6]), &written, sizeof written);
         if (a[7]) *gp<uint32_t>(a[7]) = 1;
       }
       return true;
