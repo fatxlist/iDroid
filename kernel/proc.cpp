@@ -71,8 +71,9 @@ pid_t fork_guest() {
   hostlink::wifi_before_fork();
   fileport::before_fork();
   trap::necp_before_fork();
-  gpu::before_fork();
+  // IOSurface attach acquires its local lock before the GPU RAM lock.
   iosurface::before_fork();
+  gpu::before_fork();
   vm::before_fork();
   probes_before_fork();
   vm::share_before_fork();  // last: nothing fork_guest holds is taken under its lock
@@ -85,8 +86,8 @@ pid_t fork_guest() {
     shm::reset_after_fork();
     path::fork_child();
   }
-  iosurface::after_fork(child == 0);
   gpu::after_fork(child == 0);
+  iosurface::after_fork(child == 0);
   trap::necp_after_fork();
   fileport::after_fork(child == 0);
   hostlink::wifi_after_fork(child == 0);
