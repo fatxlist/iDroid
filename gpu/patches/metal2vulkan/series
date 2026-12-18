@@ -73,3 +73,5 @@ Fall-back-to-shader-blend-for-32-bit-float-targets-w.patch
 Runtime-reuse-clean-shadow-subresources-across-passe.patch
 Runtime-discard-Memoryless-MSAA-source-attachments-o.patch
 Runtime-bound-shadow-Held-lists-per-mip-level-and-co.patch
+Runtime-track-heap-texture-shadows-per-overlapping-p.patch
+Runtime-flush-only-dirty-host-write-ranges-on-Point-.patch
