@@ -3,20 +3,26 @@ package dev.idroid.panel;
 
 public final class PhoneDisplayTest {
     public static void main(String[] args) throws Exception {
-        java.nio.file.Path root = java.nio.file.Files.createTempDirectory("phone-scale");
+        java.nio.file.Path root = java.nio.file.Files.createTempDirectory("phone-mode");
         java.nio.file.Path cache = root.resolve("private/var/containers/Shared/SystemGroup/"
                 + "systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
+        java.nio.file.Path mobile = root.resolve("private/var/mobile/Library/Caches/com.apple.MobileGestalt.plist");
         try {
-            java.nio.file.Files.createDirectories(cache.getParent());
-            for (int from : new int[]{0, 2, 3}) for (int to : new int[]{2, 3}) {
-                java.nio.file.Files.write(cache, new byte[]{1});
-                if (!PhoneDisplay.refreshScale(root.toFile(), from, to)
-                        || java.nio.file.Files.exists(cache) != (from == to))
-                    throw new AssertionError(from + " -> " + to);
+            for (java.nio.file.Path path : new java.nio.file.Path[]{cache, mobile}) {
+                java.nio.file.Files.createDirectories(path.getParent());
+                java.nio.file.Files.write(path, new byte[]{1});
             }
+            Kernel.clearMobileGestaltCache(root.toFile());
+            if (java.nio.file.Files.exists(cache) || java.nio.file.Files.exists(mobile))
+                throw new AssertionError("stale display geometry");
         } finally {
-            for (java.nio.file.Path p = cache; p.startsWith(root); p = p.getParent())
-                java.nio.file.Files.deleteIfExists(p);
+            for (java.nio.file.Path path : new java.nio.file.Path[]{cache, mobile}) {
+                for (; path.getNameCount() > root.getNameCount() + 2; path = path.getParent())
+                    java.nio.file.Files.deleteIfExists(path);
+            }
+            java.nio.file.Files.deleteIfExists(root.resolve("private/var"));
+            java.nio.file.Files.deleteIfExists(root.resolve("private"));
+            java.nio.file.Files.deleteIfExists(root);
         }
         if (!new PhoneDisplay(-1, 0).standard()) throw new AssertionError();
         if (!new PhoneDisplay(390, 3).mode().equals("1170x2532")) throw new AssertionError();
@@ -33,12 +39,13 @@ public final class PhoneDisplayTest {
         if (!new PhoneDisplay(406, 3, false, 1220, 2712).spec().equals("1218x2706@3"))
             throw new AssertionError("406 pt on a tall phone");
         for (boolean saving : new boolean[]{false, true}) {
-            PhoneDisplay pixel = new PhoneDisplay(PhoneDisplay.DEFAULT_WIDTH, PhoneDisplay.DEFAULT_SCALE,
+            PhoneDisplay pixel = new PhoneDisplay(360, 3,
                     saving, 1080, 2424);
             if (!pixel.spec().equals("1080x2424@3")) throw new AssertionError(pixel.spec());
-            PhoneDisplay old = new PhoneDisplay(390, 3, saving, 1080, 2424);
-            if (!old.spec().equals("1170x2628@3")) throw new AssertionError(old.spec());
-            if (!old.effective(java.util.Arrays.asList("--phone-display", pixel.spec())).spec().equals(pixel.spec()))
+            PhoneDisplay compatible = new PhoneDisplay(PhoneDisplay.DEFAULT_WIDTH, PhoneDisplay.DEFAULT_SCALE,
+                    saving, 1080, 2424);
+            if (!compatible.spec().equals("1170x2628@3")) throw new AssertionError(compatible.spec());
+            if (!compatible.effective(java.util.Arrays.asList("--phone-display", pixel.spec())).spec().equals(pixel.spec()))
                 throw new AssertionError("native override");
         }
         checkNativeRim();

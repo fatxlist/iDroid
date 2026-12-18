@@ -300,7 +300,7 @@ public final class SettingsActivity extends Activity {
             PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH),
                     prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE));
             LinearLayout screen = group(getString(R.string.phone_display));
-            row(screen, getString(R.string.phone_zoom), getString(R.string.phone_points, display.points),
+            row(screen, getString(R.string.phone_zoom), pointLabel(display.points),
                     v -> chooseDisplay(prefs, display, true));
             row(screen, getString(R.string.phone_quality), qualityLabel(display),
                     v -> chooseDisplay(prefs, display, false));
@@ -686,6 +686,12 @@ public final class SettingsActivity extends Activity {
         return mode.scale == 2 ? label + " · " + getString(R.string.phone_quality_no_clock) : label;
     }
 
+    private String pointLabel(int points) {
+        if (points == 390) return getString(R.string.phone_points_iphone);
+        if (points == 360) return getString(R.string.phone_points_pixel);
+        return getString(R.string.phone_points, points);
+    }
+
     private void chooseDisplay(android.content.SharedPreferences prefs, PhoneDisplay current, boolean zoom) {
         int[] choices = zoom ? PhoneDisplay.WIDTHS : new int[]{2, 3, PhoneDisplay.AUTO};
         String[] labels = new String[choices.length];
@@ -693,7 +699,7 @@ public final class SettingsActivity extends Activity {
         for (int i = 0; i < choices.length; i++) {
             int n = choices[i];
             if (n == (zoom ? current.points : current.quality)) checked = i;
-            labels[i] = zoom ? getString(R.string.phone_points, n)
+            labels[i] = zoom ? pointLabel(n)
                     : qualityLabel(Device.phoneDisplay(this, current.points, n));
         }
         ui.choose(getString(zoom ? R.string.phone_zoom : R.string.phone_quality), labels, checked, which -> {

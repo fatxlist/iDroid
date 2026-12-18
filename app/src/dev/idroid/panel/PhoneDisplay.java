@@ -5,7 +5,9 @@ package dev.idroid.panel;
 final class PhoneDisplay {
     static final String PREFS = "phone-display", WIDTH = "points", SCALE = "scale";
     static final String PIXEL_PERFECT = "pixel-perfect";
-    static final int DEFAULT_WIDTH = 360, DEFAULT_SCALE = 3;
+    // SpringBoard knows the D27 status bar at 390 pt. The panel scales the
+    // tall frame to the Pixel screen. Keep 360 pt selectable for 1:1 rendering.
+    static final int DEFAULT_WIDTH = 390, DEFAULT_SCALE = 3;
     static final int AUTO = -1;
     static final int[] WIDTHS = {320, 346, 360, 390, 406, 460, 520};
     private final int shortSide, longSide;
@@ -58,15 +60,6 @@ final class PhoneDisplay {
             }
         }
         throw new IllegalArgumentException("Invalid --phone-display");
-    }
-
-    // MobileGestalt saves the scale from /chosen across boots, even when the panel
-    // has changed. Drop just its generated cache before launchd starts any clients.
-    static boolean refreshScale(java.io.File root, int previous, int scale) {
-        if (previous == scale) return true;
-        java.io.File cache = new java.io.File(root, "private/var/containers/Shared/SystemGroup/"
-                + "systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
-        return cache.delete() || !cache.exists();
     }
 
     boolean standard() { return width == 1170 && height == 2532; }
