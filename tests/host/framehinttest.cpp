@@ -210,8 +210,12 @@ void test_thread_cap() {
   for (int32_t tid = 146; tid <= 150; ++tid) fake.threads.push_back(tid);
   second(hint);
   second(hint);
+  check(fake.sets == 0, "growth beyond the selected 32 keeps the active session");
+  fake.threads.erase(fake.threads.begin());
+  second(hint);
+  second(hint);
   check(fake.sets == 1 && fake.set_to[0].size() == 32,
-        "a grown set is still capped at 32 through setThreads");
+        "a selected thread leaving updates the capped session");
 }
 
 void test_refused_then_smaller() {

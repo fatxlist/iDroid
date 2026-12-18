@@ -383,6 +383,12 @@ class FrameHint {
     count = std::min(count, want.size());
     if (count == 0) return false;
     if (session_) {
+      // Only the ranked prefix reaches Android. Worker churn outside that
+      // prefix must not trigger a binder call on the frame reporter.
+      if (count == tids_.size() &&
+          std::all_of(want.begin(), want.begin() + count, [&](int32_t tid) {
+            return std::binary_search(tids_.begin(), tids_.end(), tid);
+          })) return true;
       if (seams_.set_threads(session_, want.data(), count) != 0) return false;
     } else {
       session_ = seams_.create(manager_, want.data(), count, target_ns_ ? target_ns_ : kSecondNs / 60);
