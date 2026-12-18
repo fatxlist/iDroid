@@ -84,8 +84,14 @@ enum Device {
         return new File(c.getFilesDir(), "root/sbin/launchd").exists();
     }
 
+    static int displayWidth(android.content.SharedPreferences prefs) {
+        return PhoneDisplay.savedWidth(prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH),
+                prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE),
+                prefs.getBoolean(PhoneDisplay.WIDTH_CONFIRMED, false));
+    }
+
     static boolean pixelPerfect(android.content.SharedPreferences prefs) {
-        boolean nativeMode = prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH) == 360
+        boolean nativeMode = displayWidth(prefs) == 360
                 && prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE) == 3;
         return prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, nativeMode);
     }

@@ -297,7 +297,7 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.settings_serial), serialDetail, v -> editSerial());
         if (Device.current(this) == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
-            PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH),
+            PhoneDisplay display = Device.phoneDisplay(this, Device.displayWidth(prefs),
                     prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE));
             LinearLayout screen = group(getString(R.string.phone_display));
             row(screen, getString(R.string.phone_zoom), pointLabel(display.points),
@@ -703,7 +703,9 @@ public final class SettingsActivity extends Activity {
                     : qualityLabel(Device.phoneDisplay(this, current.points, n));
         }
         ui.choose(getString(zoom ? R.string.phone_zoom : R.string.phone_quality), labels, checked, which -> {
-            prefs.edit().putInt(zoom ? PhoneDisplay.WIDTH : PhoneDisplay.SCALE, choices[which]).apply();
+            prefs.edit().putInt(PhoneDisplay.WIDTH, zoom ? choices[which] : current.points)
+                    .putInt(PhoneDisplay.SCALE, zoom ? current.quality : choices[which])
+                    .putBoolean(PhoneDisplay.WIDTH_CONFIRMED, true).apply();
             hint = getString(R.string.phone_next_boot);
             render();
         });

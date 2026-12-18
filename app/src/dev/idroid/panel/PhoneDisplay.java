@@ -4,6 +4,7 @@ package dev.idroid.panel;
 /** The phone's logical size and the pixels drawn per point, fixed for one boot. */
 final class PhoneDisplay {
     static final String PREFS = "phone-display", WIDTH = "points", SCALE = "scale";
+    static final String WIDTH_CONFIRMED = "width-after-status-bar-update";
     static final String PIXEL_PERFECT = "pixel-perfect";
     // SpringBoard knows the D27 status bar at 390 pt. The panel scales the
     // tall frame to the Pixel screen. Keep 360 pt selectable for 1:1 rendering.
@@ -12,6 +13,12 @@ final class PhoneDisplay {
     static final int[] WIDTHS = {320, 346, 360, 390, 406, 460, 520};
     private final int shortSide, longSide;
     final int points, quality, scale, width, height;
+
+    // Previous builds saved 360 at 3x before the D27 layout became the
+    // default. An explicit selection in the new picker always wins.
+    static int savedWidth(int width, int quality, boolean confirmed) {
+        return !confirmed && width == 360 && quality == 3 ? DEFAULT_WIDTH : width;
+    }
 
     PhoneDisplay(int requested, int quality) {
         this(requested, quality, false);

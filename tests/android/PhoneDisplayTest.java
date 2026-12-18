@@ -48,6 +48,12 @@ public final class PhoneDisplayTest {
             if (!compatible.effective(java.util.Arrays.asList("--phone-display", pixel.spec())).spec().equals(pixel.spec()))
                 throw new AssertionError("native override");
         }
+        if (PhoneDisplay.savedWidth(360, 3, false) != 390
+                || PhoneDisplay.savedWidth(360, 3, true) != 360
+                || PhoneDisplay.savedWidth(360, 2, false) != 360
+                || PhoneDisplay.savedWidth(360, PhoneDisplay.AUTO, false) != 360
+                || PhoneDisplay.savedWidth(406, 3, false) != 406)
+            throw new AssertionError("D27 status bar preference migration");
         checkNativeRim();
         PhoneDisplay stock = new PhoneDisplay(390, 3);
         if (stock.effective(java.util.Collections.emptyList()) != null) throw new AssertionError();
