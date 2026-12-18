@@ -76,3 +76,4 @@ Runtime-bound-shadow-Held-lists-per-mip-level-and-co.patch
 Runtime-track-heap-texture-shadows-per-overlapping-p.patch
 Runtime-flush-only-dirty-host-write-ranges-on-Point-.patch
 Runtime-back-off-repeated-graphics-compiler-aborts-o.patch
+Runtime-recycle-recorded-primary-buffers-before-seco.patch
