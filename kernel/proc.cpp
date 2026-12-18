@@ -580,6 +580,8 @@ void exec_image(const char* path_in, const char* invoked_path, const char* const
   th->stopped = 0;
   guest_signals_on_exec(th);
   threads::qos_nice_on_exec(th->thread_port);
+  // The port's stable key from the start: thread_terminate finds a thread by it.
+  th->thread_port_key = ipc::kobject_key(th->thread_port, mig::Kobj::kThread);
 
   uint64_t lo, hi;
   uint64_t sp = loader::build_stack(exe, resolved, argc, argv, envp, &lo, &hi, th->thread_port);
@@ -1444,6 +1446,7 @@ trap::Sys fork() {
     th->reply_port = 0;
     guest_signals_on_fork(th);
     threads::qos_nice_register_port(th->thread_port);
+    th->thread_port_key = ipc::kobject_key(th->thread_port, mig::Kobj::kThread);
   }
   trap::necp_reset(trap::NecpReset::Fork);
   return trap::Sys::ok(static_cast<uint64_t>(pid), 1);
