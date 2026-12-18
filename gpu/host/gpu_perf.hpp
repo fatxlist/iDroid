@@ -281,18 +281,47 @@ class GpuPerf {
     std::unordered_set<int32_t> live;
     for (const Thread& t : seams_.threads()) {
       live.insert(t.tid);
-      if (!is_frame_thread(t.comm)) continue;
-      auto it = boosted_.find(t.tid);
-      if (it != boosted_.end() && it->second == t.comm && affinity_intact_locked(t.tid)) continue;
-      Refusal refused;
-      if (boost_tid_locked(t.tid, -8, true, &refused)) {
-        boosted_[t.tid] = t.comm;
-      } else if (refused.refused) {
-        note_refusal(t.tid, t.comm, refused);
+      if (is_frame_thread(t.comm)) {
+        background_.erase(t.tid);
+        bg_refused_.erase(t.tid);
+        auto it = boosted_.find(t.tid);
+        if (it != boosted_.end() && it->second == t.comm && affinity_intact_locked(t.tid)) continue;
+        Refusal refused;
+        if (boost_tid_locked(t.tid, -8, true, &refused)) {
+          boosted_[t.tid] = t.comm;
+        } else if (refused.refused) {
+          note_refusal(t.tid, t.comm, refused);
+        }
+      } else {
+        boosted_.erase(t.tid);
+        if (is_compile_thread(t.comm)) {
+          auto it = background_.find(t.tid);
+          if (it != background_.end() && it->second == t.comm) continue;
+          if (seams_.set_nice(t.tid, kCompileNice) == 0) {
+            background_[t.tid] = t.comm;
+            bg_refused_.erase(t.tid);
+          } else {
+            int err = errno;
+            auto rit = bg_refused_.find(t.tid);
+            if (rit == bg_refused_.end() || rit->second != t.comm) {
+              bg_refused_[t.tid] = t.comm;
+              say_("the CPU placement: the background priority for %s (%d) on tid %d was refused; "
+                   "the next scan tries it again",
+                   t.comm.c_str(), err, static_cast<int>(t.tid));
+            }
+          }
+        } else {
+          background_.erase(t.tid);
+          bg_refused_.erase(t.tid);
+        }
       }
     }
     for (auto it = boosted_.begin(); it != boosted_.end();)
       if (live.count(it->first)) ++it; else it = boosted_.erase(it);
+    for (auto it = background_.begin(); it != background_.end();)
+      if (live.count(it->first)) ++it; else it = background_.erase(it);
+    for (auto it = bg_refused_.begin(); it != bg_refused_.end();)
+      if (live.count(it->first)) ++it; else it = bg_refused_.erase(it);
   }
 
   // Places one named frame thread now and records it as apply_placement() does, independent of
@@ -302,6 +331,8 @@ class GpuPerf {
   void forget_thread(int32_t tid) {
     std::lock_guard<std::mutex> hold(lock_);
     boosted_.erase(tid);
+    background_.erase(tid);
+    bg_refused_.erase(tid);
   }
 
   bool place_thread(int32_t tid, std::string comm) {
@@ -309,6 +340,8 @@ class GpuPerf {
     if (!is_frame_thread(comm)) return false;
     std::lock_guard<std::mutex> hold(lock_);
     plan_locked();
+    background_.erase(tid);
+    bg_refused_.erase(tid);
     auto it = boosted_.find(tid);
     if (it != boosted_.end() && it->second == comm && affinity_intact_locked(tid)) return true;
     Refusal refused;
@@ -320,12 +353,22 @@ class GpuPerf {
     return false;
   }
 
+  static constexpr int kCompileNice = 4;
+
   // Whether `comm` is a thread whose work is a frame's: listed by name, because Linux truncates a
   // thread's comm to 15 bytes, and the background compile pool shares the window thread's prefix.
   static bool is_frame_thread(const std::string& comm) {
     const auto kind = FrameHint::classify_comm(comm.c_str());
     return kind == FrameHint::ThreadKind::kWindow || kind == FrameHint::ThreadKind::kFrame ||
            kind == FrameHint::ThreadKind::kVgpu || comm.compare(0, 11, "gpu-client-") == 0;
+  }
+
+  // Whether `comm` is a background shader compile pool thread: lowered to nice +4 without P-core
+  // pinning so shader compiles yield CPU and prime cores to frame and compositor threads.
+  // Match only the post-rename `rvg-compile-` prefix; `reims-vgpu.grap` is shared by frame
+  // workers (control, ring, queue, lane, surface) before their `rvg-*` rename and stays untouched.
+  static bool is_compile_thread(const std::string& comm) {
+    return comm.compare(0, 12, "rvg-compile-") == 0;
   }
 
   const GpuPlan& plan() const { return plan_; }
@@ -559,5 +602,9 @@ class GpuPerf {
   // Under lock: each thread already given render priority, by the name it had: a thread whose TID
   // the kernel gives to another is not mistaken for the one that had it.
   std::unordered_map<int32_t, std::string> boosted_;
+  // Under lock: each background compile thread already given kCompileNice, by name.
+  std::unordered_map<int32_t, std::string> background_;
+  // Under lock: each background compile thread whose refusal has already been logged, by name.
+  std::unordered_map<int32_t, std::string> bg_refused_;
   std::chrono::steady_clock::time_point placed_at_{};  // under lock: the last full scan
 };
