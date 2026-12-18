@@ -64,3 +64,10 @@ Runtime-keep-image-creation-rollback-handles-inline.patch
 Runtime-skip-impossible-whole-allocation-scans.patch
 Runtime-return-empty-units-after-racing-placements.patch
 Runtime-borrow-scissor-bounds-without-growing-the-re.patch
+air-recognize-half3-mad-from-OpenGL-ES-video-shaders.patch
+Runtime-reject-GPU-calibration-that-predates-command.patch
+Runtime-sleep-on-the-submission-s-SYNC_FD-while-even.patch
+Runtime-narrow-shared_range-of-buffer-backed-texture.patch
+Runtime-lay-textures-over-host-memory-in-place-via-D.patch
+Fall-back-to-shader-blend-for-32-bit-float-targets-w.patch
+Runtime-reuse-clean-shadow-subresources-across-passe.patch
