@@ -101,11 +101,13 @@ public final class CameraYuvTest {
     }
 
     public static void main(String[] args) {
+        boolean nativePreview = args.length != 0;
+        if (nativePreview) System.load(args[0]);
         separateChroma();
         for (int rotation : new int[]{0, 90, 180, 270}) {
             for (int[] size : new int[][]{{2, 2}, {4, 4}, {18, 14}, {32, 32}, {34, 38}, {640, 480}}) {
                 int w = size[0], h = size[1];
-                CameraYuv converter = new CameraYuv(w, h, rotation);
+                CameraYuv converter = new CameraYuv(w, h, rotation, nativePreview);
                 for (int pad : new int[]{0, 7}) {
                     for (int stride : new int[]{1, 2, 3}) check(converter, w, h, rotation, pad, stride, 0);
                     check(converter, w, h, rotation, pad, 2, 1);

@@ -45,9 +45,9 @@ final class CameraLink implements Closeable {
     static final String PREFER_WIDE = "iphone_prefer_ultra_wide";
     static final int REQUEST = 71;
     private final Activity activity;
-    private final HandlerThread thread = new HandlerThread("camera-frames");
+    private final HandlerThread thread = new HandlerThread("camera-frames", android.os.Process.THREAD_PRIORITY_DISPLAY);
     private final Handler handler;
-    private final HandlerThread socketThread = new HandlerThread("camera-socket");
+    private final HandlerThread socketThread = new HandlerThread("camera-socket", android.os.Process.THREAD_PRIORITY_DISPLAY);
     private final Handler sender;
     private static final class Client {
         final LocalSocket socket;
@@ -99,6 +99,7 @@ final class CameraLink implements Closeable {
     /** The name the guest's ultrawide lens has in the capabilities and the D27 profile. */
     static final String ULTRA_WIDE = "Back Ultra Wide Camera";
     private int copyRotation;
+    private android.util.Range<Integer> previewFps;
 
     CameraLink(Activity activity) throws IOException {
         this.activity = activity;
@@ -482,12 +483,22 @@ final class CameraLink implements Closeable {
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoomRatio != null)
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio);
+        if (template == CameraDevice.TEMPLATE_PREVIEW && previewFps != null)
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, previewFps);
         builder.addTarget(target);
         return builder.build();
     }
 
     private void startPreview(Client client, Size[] sizes, CameraCharacteristics info) {
         try {
+            // Match the guest's 30 fps capture profile only if the HAL advertises
+            // that fixed range. Leave still capture and unsupported devices alone.
+            previewFps = null;
+            android.util.Range<Integer>[] ranges =
+                    info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if (ranges != null) for (android.util.Range<Integer> range : ranges) {
+                if (range.getLower() == 30 && range.getUpper() == 30) previewFps = range;
+            }
             OutputStream out = client.socket.getOutputStream();
             // A display mode that changed meanwhile would choose other sizes than the guest has.
             Size still = client.sentStill != null ? client.sentStill : stillSize(activity, info, sizes);
@@ -510,7 +521,6 @@ final class CameraLink implements Closeable {
         List<Surface> targets = new ArrayList<>();
         targets.add(reader.getSurface());
         if (stillReader != null) targets.add(stillReader.getSurface());
-        CaptureRequest preview = request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface());
         final int opened = generation;
         camera.createCaptureSession(targets, new CameraCaptureSession.StateCallback() {
             @Override public void onConfigured(CameraCaptureSession configured) {
@@ -533,8 +543,16 @@ final class CameraLink implements Closeable {
                     Log.i("iDroidCamera", "Camera2 " + camera.getId() + " preview " + reader.getWidth() + "x" +
                           reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation
                           + (zoomRatio == null ? "" : " zoom " + zoomRatio));
-                    configured.setRepeatingRequest(preview, null, handler);
-                } catch (CameraAccessException | IllegalStateException e) { lose(); }
+                    try {
+                        configured.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()),
+                                null, handler);
+                    } catch (IllegalArgumentException rejected) {
+                        if (previewFps == null) throw rejected;
+                        previewFps = null;
+                        configured.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()),
+                                null, handler);
+                    }
+                } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) { lose(); }
                 catch (IOException e) { disconnect(client.socket); }
             }
             @Override public void onConfigureFailed(CameraCaptureSession failed) {
@@ -560,7 +578,7 @@ final class CameraLink implements Closeable {
         int width = size.getWidth(), height = size.getHeight(), rotation = copyRotation;
         int payload = 1 + Long.BYTES;
         byte[] frame = new byte[payload + width * height * 3 / 2];
-        CameraYuv yuv = new CameraYuv(width, height, rotation);
+        CameraYuv yuv = new CameraYuv(width, height, rotation, tag == 0 && DisplayLink.LOADED);
         frame[0] = (byte) tag;
         ByteBuffer header = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
         // acquireLatestImage needs two free slots in addition to the waiting preview.

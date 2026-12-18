@@ -9,8 +9,17 @@ final class CameraYuv {
     private static final int ROWS = 16;
     private final int width, height, rotation;
     private final byte[] scratch;
+    private final boolean nativePreview;
+
+    private static native boolean packChroma(byte[] dst, int offset, ByteBuffer u, int up,
+            ByteBuffer v, int vp, int stride, int width, int rows, boolean rotate);
 
     CameraYuv(int width, int height, int rotation) {
+        this(width, height, rotation, false);
+    }
+
+    CameraYuv(int width, int height, int rotation, boolean nativePreview) {
+        this.nativePreview = nativePreview;
         this.width = width;
         this.height = height;
         this.rotation = rotation;
@@ -22,6 +31,12 @@ final class CameraYuv {
         int uv = start + width * height;
         plane(y, yRow, yPixel, dst, start, width, height, 1);
         if ((rotation == 0 || rotation == 180) && uPixel == vPixel && (uPixel == 1 || uPixel == 2)) {
+            if (nativePreview && uPixel == 2 && uRow == vRow && u.isDirect() && v.isDirect()) {
+                long span = (long) (height / 2 - 1) * uRow + width - 1;
+                if (span <= u.remaining() && span <= v.remaining()
+                        && packChroma(dst, uv, u, u.position(), v, v.position(), uRow,
+                                      width, height / 2, rotation == 180)) return;
+            }
             chroma(u, uRow, v, vRow, uPixel, dst, uv);
         } else {
             plane(u, uRow, uPixel, dst, uv, width / 2, height / 2, 2);
