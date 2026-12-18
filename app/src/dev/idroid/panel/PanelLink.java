@@ -156,7 +156,15 @@ final class PanelLink {
             }
         }
         if (refresh) sensors.refreshOrientation();
-        sendInput(true, nanos, packet(trackpad ? TRACKPAD : TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
+        sendCoordinates(nanos, trackpad ? TRACKPAD : TOUCH, finger, phase, x, y);
+    }
+
+    private void sendCoordinates(long nanos, int magic, int a, int b, float x, float y) {
+        synchronized (queueLock) {
+            if (!running || socket == null) return;
+            outbox.enqueueCoordinates(nanos, magic, a, b, x, y);
+            queueLock.notify();
+        }
     }
 
     /** An Apple Pencil stylus pose and sample (hostlink.h), taken at `nanos` of the monotonic clock. */
@@ -186,7 +194,7 @@ final class PanelLink {
     }
     /** Pointer movement (relative pixels, or normalized 0..1 with POINTER_ABSOLUTE) and button mask. */
     void pointer(long nanos, int buttons, int flags, float x, float y) {
-        sendInput(true, nanos, packet(POINTER).putInt(buttons).putInt(flags).putFloat(x).putFloat(y));
+        sendCoordinates(nanos, POINTER, buttons, flags, x, y);
     }
 
     /** A motion sensor's sample (MotionSensors), taken at `nanos` of the monotonic clock. */

@@ -20,10 +20,18 @@ final class PanelOutbox {
 
     static final class Event {
         final boolean hasTime;
-        final long nanos;
+        long nanos;
         final byte[] payload;
+        final ByteBuffer coordinates;
+
+        Event() {
+            hasTime = true;
+            coordinates = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
+            payload = coordinates.array();
+        }
 
         Event(boolean hasTime, long nanos, byte[] payload) {
+            coordinates = null;
             this.hasTime = hasTime;
             this.nanos = nanos;
             this.payload = payload;
@@ -33,6 +41,20 @@ final class PanelOutbox {
     private final ArrayDeque<Event> inputQueue = new ArrayDeque<>();
     private final ArrayDeque<Event> sensorQueue = new ArrayDeque<>();
     private long sentTime;
+    private static final int MAX_SPARES = 16;
+    private final ArrayDeque<Event> spares = new ArrayDeque<>(MAX_SPARES);
+    private final ByteBuffer time = ByteBuffer.allocate(TIME_SIZE).order(ByteOrder.LITTLE_ENDIAN);
+
+    // PanelLink holds queueLock through enqueue and drain. Recycle a record
+    // only after copying it to the independent socket batch.
+    void enqueueCoordinates(long nanos, int magic, int a, int b, float x, float y) {
+        Event e = spares.pollLast();
+        if (e == null) e = new Event();
+        e.nanos = nanos;
+        e.coordinates.clear();
+        e.coordinates.putInt(magic).putInt(a).putInt(b).putFloat(x).putFloat(y);
+        inputQueue.addLast(e);
+    }
 
     void enqueueInput(boolean hasTime, long nanos, byte[] payload) {
         inputQueue.addLast(new Event(hasTime, nanos, payload));
@@ -73,13 +95,14 @@ final class PanelOutbox {
             }
             q.pollFirst();
             if (emitTime) {
-                ByteBuffer.wrap(batch, len, TIME_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                        .putInt(TIME).putLong(next.nanos).putLong(0);
+                time.putInt(0, TIME).putLong(4, next.nanos);
+                System.arraycopy(time.array(), 0, batch, len, TIME_SIZE);
                 len += TIME_SIZE;
                 sentTime = next.nanos;
             }
             System.arraycopy(next.payload, 0, batch, len, next.payload.length);
             len += next.payload.length;
+            if (next.coordinates != null && spares.size() < MAX_SPARES) spares.addLast(next);
         }
         return len;
     }

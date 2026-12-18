@@ -31,6 +31,21 @@ public final class PanelOutboxTest {
         PanelOutbox out = new PanelOutbox();
         byte[] buf = new byte[1024];
 
+        for (int pass = 0; pass < 3; pass++) {
+            for (int i = 0; i < 32; i++)
+                out.enqueueCoordinates(1000L + i, TOUCH, i, pass, -i, pass);
+            byte[] one = new byte[40];
+            for (int i = 0; i < 32; i++) {
+                check(out.drainBatch(one) == 40, "one timed sample per batch");
+                ByteBuffer r = ByteBuffer.wrap(one).order(ByteOrder.LITTLE_ENDIAN);
+                check(r.getInt() == PanelOutbox.TIME && r.getLong() == 1000L + i && r.getLong() == 0,
+                        "timestamp after reuse");
+                check(r.getInt() == TOUCH && r.getInt() == i && r.getInt() == pass &&
+                        r.getFloat() == -i && r.getFloat() == pass, "distinct coordinate samples");
+            }
+        }
+        out.reset();
+
         // 1. Sensor(T=100) queued before multi-touch(T=100, f0 + f1):
         //    Touches drain first, MUST emit TIME(100) once, and second finger deduplicates TIME.
         out.enqueueSensor(100L, pkt20(SENSOR, 1, 0, 1f, 2f));
