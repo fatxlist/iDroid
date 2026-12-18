@@ -135,6 +135,7 @@ Sys dns4(const uint64_t* a);
 Sys resolve4(const uint64_t* a);
 bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* stage,
                             size_t stage_cap, size_t* out_len);
+uint32_t dns_scope_id(const char* zone);
 uint32_t net_ipv4_source() {
   ++route_probes;
   if (limited_probe) {
