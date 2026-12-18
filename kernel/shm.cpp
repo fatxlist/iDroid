@@ -52,12 +52,13 @@ Header* g_hdr;
 uint8_t* g_base;
 size_t g_page;
 
-int class_of(size_t n) {
-  size_t c = 32;
-  for (int i = 0; i < kClasses; ++i, c <<= 1)
-    if (n <= c) return i;
-  return -1;
+constexpr int class_of(size_t n) {
+  if (n <= 32) return 0;
+  const int b = int(sizeof(size_t) * 8) - __builtin_clzl(n - 1) - 5;
+  return b < kClasses ? b : -1;
 }
+static_assert(class_of(32) == 0 && class_of(33) == 1 && class_of(64) == 1);
+static_assert(class_of(1 << 20) == kClasses - 1 && class_of((1 << 20) + 1) == -1);
 
 }  // namespace
 
