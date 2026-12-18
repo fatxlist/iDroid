@@ -27,6 +27,16 @@ public class GpuDriverTest {
 
     public static void main(String[] args) throws Exception {
         checkAttempts();
+        ThermalRate pacing = new ThermalRate();
+        int[] status = {2, 3, 2, 1, 4};
+        float[] expectedHz = {120, 60, 60, 120, 60};
+        for (int i = 0; i < status.length; ++i) {
+            pacing.update(true, status[i]);
+            if (pacing.limit(120) != expectedHz[i] || pacing.limit(48) != 48 || pacing.limit(0) != 0)
+                throw new AssertionError("thermal pacing step " + i);
+        }
+        pacing.update(false, 4);
+        if (pacing.limit(120) != 120) throw new AssertionError("thermal pacing disabled");
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()
                 || !Gpu.Probe.REFUSED.cpuRendering() || Gpu.Probe.YES.cpuRendering()
                 || Gpu.Probe.EXPERIMENTAL.cpuRendering()

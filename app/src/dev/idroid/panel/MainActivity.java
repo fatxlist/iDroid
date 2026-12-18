@@ -105,17 +105,8 @@ public final class MainActivity extends Activity {
         thermalListener = null;
     }
 
-    @android.annotation.TargetApi(29)
-    private boolean isThermallyThrottled() {
-        return powerManager != null
-                && powerManager.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_MODERATE;
-    }
-
-    private boolean isDisplayRateCapped() {
-        if (powerManager == null) return false;
-        return powerManager.isPowerSaveMode()
-                || (Build.VERSION.SDK_INT >= 29 && isThermallyThrottled());
-    }
+    private final ThermalRate thermalRate = new ThermalRate();
+    private boolean thermalPacing;
 
     @SuppressWarnings("deprecation")
     private android.view.Display currentDisplay() {
@@ -138,7 +129,13 @@ public final class MainActivity extends Activity {
         android.view.Display.Mode mode = d.getMode();
         float modeHz = mode != null ? mode.getRefreshRate() : 0f;
         float liveHz = d.getRefreshRate();
-        if (modeHz > 0f || liveHz > 0f) DisplayLink.displayRefreshRate(modeHz, liveHz, isDisplayRateCapped());
+        int status = powerManager != null && Build.VERSION.SDK_INT >= 29
+                ? powerManager.getCurrentThermalStatus() : 0;
+        thermalRate.update(thermalPacing, status);
+        boolean capped = (powerManager != null && powerManager.isPowerSaveMode())
+                || status >= android.os.PowerManager.THERMAL_STATUS_MODERATE;
+        if (modeHz > 0f || liveHz > 0f)
+            DisplayLink.displayRefreshRate(thermalRate.limit(modeHz), thermalRate.limit(liveHz), capped);
     }
 
     private Kernel.EndListener end;  // Kernel.onEnd while this activity is the one
@@ -738,6 +735,7 @@ public final class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 36) registerDisplayListenerApi36();
             else displayManager.registerDisplayListener(displayListener, volumeHandler);
         }
+        thermalPacing = new java.io.File(getFilesDir(), "thermal-pacing").isFile();
         if (Build.VERSION.SDK_INT >= 29) registerThermalListener();
         if (orientationLock != null) orientationLock.start();
         android.view.Display startDisplay = currentDisplay();
