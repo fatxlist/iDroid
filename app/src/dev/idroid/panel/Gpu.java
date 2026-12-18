@@ -16,6 +16,7 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -444,37 +445,59 @@ final class Gpu {
         return allowed;
     }
 
-    /** Clear compiled pipeline/shader caches when the APK, GPU binaries, or OS fingerprint changes. */
+    /** An APK reinstall can change all the timestamps without changing any GPU code. */
     private static void invalidateStaleCache(Context c, File dir, File host, File bundleDst) {
         File bundleBin = new File(bundleDst, "reims-graphics");
         if (!bundleBin.exists()) bundleBin = new File(bundleDst, "Contents/MacOS/reims-graphics");
         File apk = new File(c.getApplicationInfo().sourceDir);
-        String fp = apk.length() + ":" + apk.lastModified()
+        String fp = "v2|" + apk.getPath() + "|" + apk.length() + ":" + apk.lastModified()
                 + "|" + host.length() + ":" + host.lastModified()
                 + "|" + bundleBin.length() + ":" + bundleBin.lastModified()
                 + "|" + Build.FINGERPRINT;
         File marker = new File(dir, ".cache-version");
         List<String> prev = Kernel.lines(marker);
-        if (!prev.isEmpty() && fp.equals(prev.get(0).trim())) return;
-        File cacheDir = new File(dir, ".cache");
-        deleteTree(new File(cacheDir, "reims-vgpu-rt"));
-        deleteTree(new File(cacheDir, "mesa"));
-        try (FileOutputStream out = new FileOutputStream(marker)) {
-            out.write((fp + "\n").getBytes(StandardCharsets.UTF_8));
+        if (prev.size() == 2 && prev.get(1).length() == 44 && fp.equals(prev.get(0))) return;
+        String key = null;
+        try {
+            key = GpuCacheKey.content(host, bundleBin, Build.FINGERPRINT);
         } catch (IOException e) {
-            Log.w(TAG, "cannot write gpu cache version marker", e);
+            Log.w(TAG, "cannot verify GPU cache compatibility", e);
+        }
+        try {
+            updateCaches(dir, marker, prev, fp, key);
+        } catch (IOException e) {
+            Log.w(TAG, "GPU cache invalidation incomplete; will retry", e);
         }
     }
 
-    private static void deleteTree(File f) {
-        if (f == null || !f.exists()) return;
-        if (!Files.isSymbolicLink(f.toPath())) {
-            File[] children = f.listFiles();
-            if (children != null) {
-                for (File child : children) deleteTree(child);
-            }
+    static void updateCaches(File dir, File marker, List<String> prev, String fp, String key) throws IOException {
+        if (key == null || prev.size() != 2 || !key.equals(prev.get(1))) {
+            // A failed cleanup must never leave a reusable key for a later rollback.
+            Files.deleteIfExists(marker.toPath());
+            resetCaches(dir);
+            if (key == null) return;
         }
-        f.delete();
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write((fp + "\n" + key + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static void resetCaches(File dir) throws IOException {
+        File cacheDir = new File(dir, ".cache");
+        if (!Files.notExists(cacheDir.toPath(), LinkOption.NOFOLLOW_LINKS)
+                && !Files.isDirectory(cacheDir.toPath(), LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("invalid GPU cache directory " + cacheDir);
+        deleteTree(new File(cacheDir, "reims-vgpu-rt"));
+        deleteTree(new File(cacheDir, "mesa"));
+    }
+
+    private static void deleteTree(File f) throws IOException {
+        if (Files.isDirectory(f.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            File[] children = f.listFiles();
+            if (children == null) throw new IOException("cannot enumerate " + f);
+            for (File child : children) deleteTree(child);
+        }
+        Files.deleteIfExists(f.toPath());
     }
 
     /** The bundle's files (those under `from` in the package) into `to`, where they differ; false where the package has none. */

@@ -25,6 +25,57 @@ public class GpuDriverTest {
             if (a.probe.cpuRendering()) throw new AssertionError(a.name() + " draws on the CPU");
     }
 
+    private static void checkCacheReset(File home) throws Exception {
+        File cache = new File(home, ".cache"), marker = new File(home, ".cache-version");
+        Files.write(marker.toPath(), Arrays.asList("old"));
+        Files.createFile(cache.toPath());
+        try {
+            Gpu.updateCaches(home, marker, Files.readAllLines(marker.toPath()), "new", "key");
+            throw new AssertionError("invalid cache root accepted");
+        } catch (java.io.IOException expected) {
+            if (marker.exists()) throw new AssertionError("failed cleanup left a reusable marker");
+        }
+        Files.delete(cache.toPath());
+        File rt = new File(cache, "reims-vgpu-rt"), mesa = new File(cache, "mesa");
+        for (File f : Arrays.asList(rt, mesa)) {
+            Files.createDirectories(f.toPath());
+            Files.createFile(new File(f, "stale").toPath());
+        }
+        Gpu.updateCaches(home, marker, java.util.Collections.emptyList(), "new", "key");
+        if (rt.exists() || mesa.exists() || !Files.readAllLines(marker.toPath()).equals(Arrays.asList("new", "key")))
+            throw new AssertionError("cache retry");
+        Files.createDirectory(rt.toPath());
+        Files.createDirectory(mesa.toPath());
+        Gpu.updateCaches(home, marker, Files.readAllLines(marker.toPath()), "again", "key");
+        if (!rt.exists() || !mesa.exists() || !Files.readAllLines(marker.toPath()).equals(Arrays.asList("again", "key")))
+            throw new AssertionError("same GPU inputs lost the cache on reinstall");
+        Gpu.updateCaches(home, marker, Files.readAllLines(marker.toPath()), "changed", "other");
+        if (rt.exists() || mesa.exists()) throw new AssertionError("different GPU inputs kept stale cache");
+        Files.createDirectory(rt.toPath());
+        Gpu.updateCaches(home, marker, Files.readAllLines(marker.toPath()), "unknown", null);
+        if (marker.exists() || rt.exists()) throw new AssertionError("unknown GPU inputs accepted");
+        Files.delete(cache.toPath());
+    }
+
+    private static void checkCacheInputs(File home) throws Exception {
+        File host = new File(home, Gpu.HOST), bundle = new File(home, "reims-graphics");
+        File runtime = new File(home, "libreims_vgpu.so"), compiler = new File(home, "libreims_vgpu_compile.so");
+        List<File> files = Arrays.asList(host, runtime, compiler, bundle);
+        try {
+            for (File f : files) Files.write(f.toPath(), new byte[]{1});
+            String first = GpuCacheKey.content(host, bundle, "system");
+            if (first.equals(GpuCacheKey.content(host, bundle, "new"))) throw new AssertionError("OS change");
+            for (File f : files) {
+                Files.write(f.toPath(), new byte[]{2});
+                if (first.equals(GpuCacheKey.content(host, bundle, "system"))) throw new AssertionError(f);
+                Files.write(f.toPath(), new byte[]{1});
+            }
+            if (!first.equals(GpuCacheKey.content(host, bundle, "system"))) throw new AssertionError("reinstall");
+        } finally {
+            for (File f : files) Files.deleteIfExists(f.toPath());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         checkAttempts();
         ThermalRate pacing = new ThermalRate();
@@ -44,6 +95,8 @@ public class GpuDriverTest {
         File home = Files.createTempDirectory("gpu-driver").toFile();
         File isp = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
         try {
+            checkCacheInputs(home);
+            checkCacheReset(home);
             List<String> blur = new java.util.ArrayList<>();
             Gpu.variableBlurOptions(home, blur);
             if (!blur.isEmpty()) throw new AssertionError("variable blur enabled by default");
