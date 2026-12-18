@@ -10,17 +10,6 @@ import (
 	"testing"
 )
 
-// A device tree of one node: its name.
-func tinyTree() []byte {
-	b := u32(1)
-	b = append(b, u32(0)...)
-	name := make([]byte, 32)
-	copy(name, "name")
-	b = append(b, name...)
-	b = append(b, u32(12)...)
-	return append(b, []byte("device-tree\x00")...)
-}
-
 func TestRefreshRegistry(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, registryDir)

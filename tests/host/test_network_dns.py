@@ -20,7 +20,7 @@ STUBS = {
     "android.net.Network": "",
     "android.net.NetworkCapabilities": """
         public static final int TRANSPORT_VPN=4, TRANSPORT_WIFI=1, TRANSPORT_CELLULAR=0, TRANSPORT_ETHERNET=3;
-        public static final int NET_CAPABILITY_NOT_METERED=11, NET_CAPABILITY_TEMPORARILY_NOT_METERED=25;
+        public static final int NET_CAPABILITY_NOT_METERED=11, NET_CAPABILITY_TEMPORARILY_NOT_METERED=25, NET_CAPABILITY_VALIDATED=16;
         public boolean hasTransport(int t) { return false; }
         public boolean hasCapability(int c) { return false; }
         public static final int NET_CAPABILITY_NOT_VPN = 15;

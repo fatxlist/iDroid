@@ -118,6 +118,12 @@ NetIfInfo net_if_info() {
     }
     freeifaddrs(list);
   }
+#ifdef __ANDROID__
+  // A mobile IPv6 network can expose only the parent interface to apps.
+  // Keep the live CLAT source selected by connect() as a direct host route.
+  if (!found && (ntohl(info.addr) & 0xfffffff8u) == 0xc0000000u)
+    return {info.addr, 0xffffffffu, 0, true};
+#endif
   if (!found) return {};
   info.gateway = gateway_to(dest, info.addr, info.has_default);
   return info;

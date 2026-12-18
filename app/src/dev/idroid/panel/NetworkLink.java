@@ -128,11 +128,17 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             current = new NetworkLink(cm, home);
             current.defaultNetwork = cm.getActiveNetwork();
             cm.registerDefaultNetworkCallback(current);
-            NetworkRequest vpnReq = new NetworkRequest.Builder()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
-                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                    .build();
-            cm.registerNetworkCallback(vpnReq, current.vpnCallback);
+            // The default callback covers Android's selected network, including
+            // a default VPN. Failure to monitor additional VPNs must not tear it down.
+            try {
+                NetworkRequest vpnReq = new NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                        .build();
+                cm.registerNetworkCallback(vpnReq, current.vpnCallback);
+            } catch (RuntimeException e) {
+                Log.w("iDroid", "Additional VPN monitoring unavailable", e);
+            }
             current.refreshAll();
             current.acquireLock();
         } catch (RuntimeException e) {
@@ -247,7 +253,9 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
     private static final class LinkSnapshot {
         final LinkProperties properties;
         final int flags;
-        LinkSnapshot(LinkProperties properties, int flags) {
+        final boolean validatedMobile;
+        LinkSnapshot(LinkProperties properties, int flags, boolean validatedMobile) {
+            this.validatedMobile = validatedMobile;
             this.properties = properties;
             this.flags = flags;
         }
@@ -257,10 +265,18 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         int value = indexBits(properties.getInterfaceName());
         // The delivered callback is authoritative; a synchronous query inside
         // that callback can still return the preceding capabilities.
-        try { value |= flags(capabilities.containsKey(network)
-                ? capabilities.get(network) : cm.getNetworkCapabilities(network)); }
-        catch (RuntimeException ignored) { }
-        return new LinkSnapshot(properties, value);
+        boolean validatedMobile = false;
+        try {
+            NetworkCapabilities caps = capabilities.containsKey(network)
+                    ? capabilities.get(network) : cm.getNetworkCapabilities(network);
+            value |= flags(caps);
+            validatedMobile = network.equals(defaultNetwork) && caps != null
+                    && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        } catch (RuntimeException ignored) { }
+        return new LinkSnapshot(properties, value, validatedMobile);
     }
 
     // network-v4 uses the transport bits and host index from tiann/iDroid #1685.
@@ -329,6 +345,9 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             try (DataOutputStream out = new DataOutputStream(new FileOutputStream(tmp))) {
                 for (LinkSnapshot snapshot : snapshots) {
                     LinkProperties properties = snapshot.properties;
+                    // Android may omit the stacked IPv4 default on a validated mobile
+                    // link. Publish a direct route only for that selected network.
+                    // ikernel still requires the live IPv4 probe to match its address.
                     boolean hasDefault = hasFullV4Default(properties);
                     byte[] gateway = hasDefault ? selectDefaultGateway(properties.getRoutes()) : new byte[4];
                     for (LinkAddress a : properties.getLinkAddresses()) {
@@ -342,7 +361,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                         out.write(addrBytes);
                         out.writeInt(mask);
                         out.write(gateway);
-                        out.writeInt(snapshot.flags | (hasDefault ? 1 : 0));
+                        out.writeInt(snapshot.flags | (hasDefault || snapshot.validatedMobile ? 1 : 0));
                     }
                 }
             }

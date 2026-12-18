@@ -782,6 +782,11 @@ func jobCmd(args []string) error {
 	if err := pruneLaunchdCache(*root); err != nil {
 		return err
 	}
+	// Give the DNS bridge its Mach service before repairing the dyld cache.
+	// The panel can also time out during repair, before an error handler runs.
+	if err := ensureOwnJobs(*root); err != nil {
+		return err
+	}
 	if err := refreshCachePatches(*root); err != nil {
 		return err
 	}
@@ -791,9 +796,6 @@ func jobCmd(args []string) error {
 		if err := syncWifiService(*root, true); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot refresh Wi-Fi service: %v\n", err)
 		}
-	}
-	if err := ensureOwnJobs(*root); err != nil {
-		return err
 	}
 	if err := saveCPUOverlay(filepath.Join(*root, "private/preboot/Cryptexes/OS", iosCacheDir)); err != nil {
 		return err

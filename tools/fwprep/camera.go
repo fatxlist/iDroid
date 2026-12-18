@@ -267,8 +267,10 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 				common[k] = false
 			}
 		}
-		if _, ok := common["SemanticRenderingVersion"]; ok {
-			common["SemanticRenderingVersion"] = 0
+		for _, k := range []string{"SemanticRenderingVersion", "SWFRVersion", "DCProcessorVersion"} {
+			if _, ok := common[k]; ok {
+				common[k] = 0
+			}
 		}
 	}
 	return plist.Marshal(profile, plist.BinaryFormat)
@@ -302,15 +304,18 @@ func seedCameraPreference(root, file, key string, value any) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if _, ok := prefs[key]; ok {
+	if key == "CAMUserPreferenceCaptureEncodingBehavior" {
+		// The iPhone bridge has a JPEG encoder, but no HEIF encoder. An old
+		// High Efficiency choice makes beginMomentCapture reject processedFileType.
+		const upgraded = "CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade"
+		if prefs[key] == uint64(1) && prefs[upgraded] == true {
+			return nil
+		}
+		prefs[upgraded] = true
+	} else if _, ok := prefs[key]; ok {
 		return nil
 	}
 	prefs[key] = value
-	if key == "CAMUserPreferenceCaptureEncodingBehavior" {
-		// CameraUI otherwise migrates Most Compatible back to High Efficiency
-		// on first launch, requesting a file type the software encoder lacks.
-		prefs["CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade"] = true
-	}
 	out, err := plist.Marshal(prefs, plist.BinaryFormat)
 	if err != nil {
 		return err

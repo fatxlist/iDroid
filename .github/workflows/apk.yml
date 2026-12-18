@@ -85,7 +85,7 @@ jobs:
       - name: ikernel
         run: scripts/build.sh
 
-      - name: Pre-built iOS guest assets (from beta release)
+      - name: Pre-built iOS guest assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -94,17 +94,29 @@ jobs:
           unzip -q "$RUNNER_TEMP/beta.apk" -d "$RUNNER_TEMP/beta-unzip"
           B="$RUNNER_TEMP/beta-unzip"
 
+          # The fork's beta predates the camera encoder selector and Android DNS
+          # forwarding. Only replace these three iPhone components from upstream.
+          UPSTREAM="$RUNNER_TEMP/upstream.apk"
+          gh api repos/tiann/iDroid/releases/tags/beta \
+            --jq '.assets[] | select(.name == "iDroid-beta.apk") | [.id, .digest] | @tsv' > "$RUNNER_TEMP/bridge-release"
+          read -r asset digest < "$RUNNER_TEMP/bridge-release"
+          gh api -H 'Accept: application/octet-stream' "repos/tiann/iDroid/releases/assets/$asset" > "$UPSTREAM"
+          echo "${digest#sha256:}  $UPSTREAM" | sha256sum -c -
+          python3 scripts/check-ios-bridges.py "$UPSTREAM"
+          U="$RUNNER_TEMP/bridges"
+          unzip -q "$UPSTREAM" 'assets/gpu/reims-graphics.bundle/*' assets/camera/ISP.mediacapture assets/daemons/idroid-dns -d "$U"
+
           mkdir -p build/gpu/bundle build/camera build/guest-audio build/guest-audio-mac \
             build/guest-installer/share build/guest-dns build/guest-location
-          cp -R "$B/assets/gpu/reims-graphics.bundle" build/gpu/bundle/reims-graphics.bundle
-          cp "$B/assets/camera/ISP.mediacapture" build/camera/ISP.mediacapture
+          cp -R "$U/assets/gpu/reims-graphics.bundle" build/gpu/bundle/reims-graphics.bundle
+          cp "$U/assets/camera/ISP.mediacapture" build/camera/ISP.mediacapture
           cp -R "$B/assets/audio/iDroidAudio.driver" build/guest-audio/iDroidAudio.driver
           if [ -d "$B/assets/audio-mac/iDroidAudio.driver" ]; then
             cp -R "$B/assets/audio-mac/iDroidAudio.driver" build/guest-audio-mac/iDroidAudio.driver
           fi
           cp "$B/assets/daemons/idroid-installd" "$B/assets/daemons/idroid-map-snapshot.dylib" \
             "$B/assets/daemons/idroid-sensors.dylib" build/guest-installer/
-          cp "$B/assets/daemons/idroid-dns" build/guest-dns/idroid-dns
+          cp "$U/assets/daemons/idroid-dns" build/guest-dns/idroid-dns
           cp "$B/assets/daemons/idroid-location" build/guest-location/idroid-location
           if [ -f "$B/assets/daemons-mac/idroid-dns" ]; then
             cp "$B/assets/daemons-mac/idroid-dns" build/guest-dns/idroid-dns-mac
@@ -166,6 +178,7 @@ jobs:
         run: |
           scripts/build-apk.sh | tee build/apk.log
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          python3 scripts/check-ios-bridges.py build/apk/idroid.apk
           SHORT_SHA=$(git rev-parse --short HEAD)
           NAME="iDroid-$SHORT_SHA"
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"

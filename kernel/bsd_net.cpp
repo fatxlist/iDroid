@@ -840,16 +840,18 @@ ssize_t icmp_recv_packet(int fd, uint8_t* dst_buf, size_t dst_cap, int flags,
 // and multicast traffic on en0 are not misrouted to a point-to-point TUN overlay.
 uint32_t default_host_ifindex() {
   uint32_t best = 0, fallback_p2p = 0;
+#ifdef __ANDROID__
+  // NetworkLink records the Android interface index alongside the active
+  // source. A VPN is not necessarily the physical link for multicast.
+  const auto route = network_route();
+  const uint32_t src4 = route.addr;
+  const uint32_t index = route.flags >> 8;
+  if (route.published && index > 1 && route.functional_type() != 0) return index;
+#else
   const uint32_t src4 = net_ipv4_source();
+#endif
   ifaddrs* list = nullptr;
   if (getifaddrs(&list) == 0 && list) {
-    auto is_p2p_name = [&](const char* name) {
-      for (ifaddrs* it = list; it; it = it->ifa_next) {
-        if (it->ifa_name && !strcmp(it->ifa_name, name))
-          return (it->ifa_flags & IFF_POINTOPOINT) != 0;
-      }
-      return false;
-    };
     if (src4 != 0) {
       for (ifaddrs* it = list; it; it = it->ifa_next) {
         if (!it->ifa_name || !it->ifa_addr || !(it->ifa_flags & IFF_UP) ||
@@ -865,6 +867,15 @@ uint32_t default_host_ifindex() {
         }
       }
     }
+#ifndef __ANDROID__
+    // Android apps cannot read /proc/net. Fall through to the visible links.
+    auto is_p2p_name = [&](const char* name) {
+      for (ifaddrs* it = list; it; it = it->ifa_next) {
+        if (it->ifa_name && !strcmp(it->ifa_name, name))
+          return (it->ifa_flags & IFF_POINTOPOINT) != 0;
+      }
+      return false;
+    };
     if (best <= 1) {
       if (FILE* rf = fopen("/proc/net/route", "r")) {
         char line[256];
@@ -903,6 +914,7 @@ uint32_t default_host_ifindex() {
         fclose(rf6);
       }
     }
+#endif
     if (best <= 1) {
       for (ifaddrs* it = list; it; it = it->ifa_next) {
         if (!it->ifa_name || !it->ifa_addr || !(it->ifa_flags & IFF_UP) ||

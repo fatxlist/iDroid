@@ -29,6 +29,8 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 			"initialMemoryPoolSizeDistributionsMB": map[string]any{"Default": 100, "RealTime": 200, "WriteCombine": 50},
 			"BackgroundBlurSupported":              true,
 			"SemanticRenderingVersion":             3,
+			"SWFRVersion":                          2,
+			"DCProcessorVersion":                   1,
 			"softISPSupported":                     true,
 		},
 	}); err != nil {
@@ -88,7 +90,6 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 	if err := writePlist(pref, map[string]any{"CAMUserPreferenceCaptureEncodingBehavior": 2, "other": true}); err != nil {
 		t.Fatal(err)
 	}
-	chosen := read(pref)
 	act := filepath.Join(filepath.Dir(pref), "com.apple.act.plist")
 	var panorama map[string]any
 	if _, err := plist.Unmarshal(read(act), &panorama); err != nil || panorama["robustPano.enable"] != false {
@@ -102,8 +103,16 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 	if !bytes.Equal(explicit, read(act)) {
 		t.Fatal("upgrade replaced panorama preferences")
 	}
-	if !bytes.Equal(chosen, read(pref)) {
-		t.Fatal("upgrade replaced user preferences")
+	var repaired map[string]any
+	if _, err := plist.Unmarshal(read(pref), &repaired); err != nil ||
+		repaired["CAMUserPreferenceCaptureEncodingBehavior"] != uint64(1) ||
+		repaired["CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade"] != true ||
+		repaired["other"] != true {
+		t.Fatalf("camera encoding upgrade = %v, error %v", repaired, err)
+	}
+	stable := read(pref)
+	if err := defaultCameraEncoding(root); err != nil || !bytes.Equal(stable, read(pref)) {
+		t.Fatal("camera encoding repair not stable", err)
 	}
 	if !bytes.Equal(original, read(profilePath+".idroid-original")) {
 		t.Fatal("upgrade replaced source profile")
@@ -120,7 +129,9 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 	}
 	common := got["AVCaptureDeviceCommonSettings"].(map[string]any)
 	pools := common["initialMemoryPoolSizeDistributionsMB"].(map[string]any)
-	if pools["RealTime"] != uint64(24) || common["BackgroundBlurSupported"] != false || common["SemanticRenderingVersion"] != uint64(0) {
+	if pools["RealTime"] != uint64(24) || common["BackgroundBlurSupported"] != false ||
+		common["SemanticRenderingVersion"] != uint64(0) || common["SWFRVersion"] != uint64(0) ||
+		common["DCProcessorVersion"] != uint64(0) {
 		t.Fatalf("common camera settings not trimmed: %#v", common)
 	}
 	for _, class := range []string{"AppleCamera", "AppleM2ScalerCSCDriver"} {
