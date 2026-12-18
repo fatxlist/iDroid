@@ -225,6 +225,21 @@ build_bundle() {
 
 build_host() {
     local H=$GPU_OUT/host
+    local -a opts=()
+    case "${IDROID_THINLTO:-OFF}" in
+        ON) opts+=(-flto=thin -Wl,--thinlto-jobs=2) ;;
+        OFF) ;;
+        *) echo "IDROID_THINLTO must be ON or OFF" >&2; return 2 ;;
+    esac
+    case "${IDROID_HOST_PGO:-}" in
+        collect) opts+=(-fprofile-generate=. -DIDROID_PGO_COLLECT) ;;
+        "") ;;
+        *) if [ ! -s "$IDROID_HOST_PGO" ]; then
+               echo "Missing GPU host profile: $IDROID_HOST_PGO" >&2
+               return 2
+           fi
+           opts+=("-fprofile-use=$IDROID_HOST_PGO") ;;
+    esac
     local wire_inc=$DIST/include kext_inc=$DIST/include/kext
     if [ -d "$RVG/crates/reims-vgpu-graphics/include" ]; then
         wire_inc=$RVG/crates/reims-vgpu-graphics/include
@@ -240,7 +255,7 @@ build_host() {
     cp "$DIST/lib/libreims_vgpu.so" "$H/lib/"
     cp "$DIST/bin/reims-vgpu-compile" "$H/bin/"
     cp "$DIST/LICENSES.txt" "$H/LICENSES.txt"
-    "$CXX_aarch64_linux_android" -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter \
+    "$CXX_aarch64_linux_android" -std=c++17 -O2 -g "${opts[@]}" -Wall -Wextra -Werror -Wno-unused-parameter \
         -I "$wire_inc" -I "$DIST/include" -I "$kext_inc" \
         -I "$REPO/kernel" "$REPO/gpu/host/gpu-host.cpp" -o "$H/bin/gpu-host" \
         -L "$DIST/lib" -lreims_vgpu -lmediandk -lnativewindow -landroid -static-libstdc++ \

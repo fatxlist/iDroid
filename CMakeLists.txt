@@ -101,3 +101,11 @@ wallpaper_jpeg_end:
 ")
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/wallpaper_jpeg.S"
   PROPERTIES OBJECT_DEPENDS "${wallpaper_bin}")
+
+option(IDROID_THINLTO "Use ThinLTO for the Android kernel" OFF)
+if(IDROID_THINLTO)
+  target_compile_options(ikernel PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-flto=thin>)
+  target_link_options(ikernel PRIVATE -flto=thin -Wl,--thinlto-jobs=2)
+  # Guest callbacks must retain their own x18 and atomics settings across the link.
+  set_property(SOURCE kernel/avc.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
+endif()

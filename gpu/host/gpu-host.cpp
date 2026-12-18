@@ -39,6 +39,7 @@
 //
 // The kext's rules it follows are those of reims-vgpu's guest/kext/src (RgfxAccelerator*.cpp),
 // and it builds that tree's plain headers.
+#include "surface_writes.hpp"
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -3377,7 +3378,7 @@ class Host {
     }
     b.syncing = true;
     // The writes named so far, each until its buffer is complete, retired, or its queue gone.
-    const std::vector<std::pair<uint64_t, uint64_t>> writes = b.writes;
+    const SurfaceWrites writes(b.writes);
     const uint64_t serial = b.serial, offset = b.offset;
     b.written = false;
     hold.unlock();
@@ -3912,6 +3913,10 @@ class Host {
 // start and probe), and a quiesce then could wait on a device creation that does not end.
 static std::atomic<bool> started{false};
 
+#ifdef IDROID_PGO_COLLECT
+extern "C" int __llvm_profile_write_file();
+#endif
+
 static void exit_on_sigterm() {
   sigset_t blocked;
   sigemptyset(&blocked);
@@ -3934,6 +3939,10 @@ static void exit_on_sigterm() {
     // Within the app's wait before it kills the host (Kernel.HOST_EXIT_MS, 3 s), so that the
     // runtime's last write of its pipeline cache, at the quiesce's end, is not cut off.
     bool clean = rvg_quiesce_for_exit(2500);
+#ifdef IDROID_PGO_COLLECT
+    // This is a sigwait thread. _exit bypasses the compiler runtime's atexit hook.
+    if (__llvm_profile_write_file()) fprintf(stderr, "gpu-host: profile write failed\n");
+#endif
     fprintf(stderr, "gpu-host: quiesced (%s)\n", clean ? "clean" : "not clean");
     _exit(0);
   }).detach();
