@@ -27,7 +27,10 @@ import java.util.ArrayList;
 final class NetworkCheck {
     // 主线程管理同一次检查。重新打开对话框只订阅现有任务，不再发出网络请求。
     private static NetworkCheck current;
-    static volatile String lastResult = "not run in this process";
+    static String lastResult(Context c) {
+        return c.getSharedPreferences("network-check", Context.MODE_PRIVATE)
+                .getString("summary", "not run");
+    }
     private final Device device;
     private final ArrayList<WeakReference<AlertDialog>> dialogs = new ArrayList<>();
     private String unseen;
@@ -189,7 +192,12 @@ final class NetworkCheck {
             if (stages != null && stages.startsWith("++") && stages.charAt(2) != '+') {
                 guest += "\n" + c.getString(R.string.net_android_tls, androidTls(c));
             }
-            lastResult = androidNetwork(c) + "\n" + guest;
+            // Logs can be collected after the settings process has restarted.
+            // Keep only outcomes and time, never addresses or resolver names.
+            String summary = new java.util.Date() + "\n" + androidNetwork(c) + "\n" + guest;
+            if (raw.equals("++")) summary += "\nGuest HTTPS completion missing at Android deadline";
+            c.getSharedPreferences("network-check", Context.MODE_PRIVATE).edit()
+                    .putString("summary", summary).apply();
             return guest;
         } finally {
             try { Os.close(fd); } finally { Files.deleteIfExists(file.toPath()); }

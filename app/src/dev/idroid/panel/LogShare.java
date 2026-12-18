@@ -44,7 +44,7 @@ final class LogShare {
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c)
                     + "- Saved IPv4 default route: " + NetworkSummary.ipv4(new File(home, "network-v4"))
                     + "\n- Camera delivery this process: " + CameraLink.deliverySummary()
-                    + "\n- Last network check: " + NetworkCheck.lastResult
+                    + "\n- Last network check: " + NetworkCheck.lastResult(c)
                     + "\n\n" + listing(home));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);

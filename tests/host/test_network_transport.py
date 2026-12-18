@@ -126,6 +126,11 @@ public class TransportReplay {
         LinkProperties p=link("7","192.0.2.1","192.0.2.53"); cm.links.put(a,p);
         NetworkCapabilities wifi=new NetworkCapabilities(1<<1); cm.caps.put(a,wifi);
         NetworkLink.start(c,home.toFile()); expect(0x0727);
+        java.util.List<RouteInfo> original=p.routes;
+        p.routes=Collections.emptyList(); cm.primary.onLinkPropertiesChanged(a,p); expect(0x0726);
+        wifi.validated=true; cm.primary.onCapabilitiesChanged(a,wifi); expect(0x0727);
+        wifi.validated=false; cm.primary.onCapabilitiesChanged(a,wifi); expect(0x0726);
+        p.routes=original; cm.primary.onLinkPropertiesChanged(a,p);
         NetworkCapabilities cell=new NetworkCapabilities(1); cell.metered=true; cm.caps.put(a,cell);
         cm.caps.put(a,wifi); // Deliberately stale synchronous service reply.
         cm.primary.onCapabilitiesChanged(a,cell); expect(0x076d);
@@ -154,6 +159,11 @@ public class TransportReplay {
         vp.routes=java.util.Arrays.asList(new RouteInfo("0.0.0.0",1),new RouteInfo("128.0.0.0",2),
                 new RouteInfo("192.0.0.0",3));
         cm.active=v; cm.primary.onAvailable(v); expect(0x0864);
+        vpn.validated=true; cm.primary.onCapabilitiesChanged(v,vpn); expect(0x0865);
+        if (!new String(Files.readAllBytes(home.resolve("network-dns")),"UTF-8").equals("198.51.100.53\n"))
+            throw new AssertionError("validated default lost VPN DNS");
+        vp.routes=vp.routes.subList(0,2);
+        cm.primary.onLinkPropertiesChanged(v,vp); expect(0x0864);
         cm.active=a; cm.primary.onAvailable(a); expect(0x0727);
         cm.vpn.onLost(v); expect(0x0727);
         // Leave genuinely different callback capabilities cached for a before

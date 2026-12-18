@@ -193,6 +193,10 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
     // Usable IPv4 prefixes can describe a full default with /0, two /1s,
     // four /2s, or a mixture. Merge their coverage rather than special-casing /1.
     private static boolean hasFullV4Default(LinkProperties lp) {
+        return coversV4(lp, 1L << 32);
+    }
+
+    private static boolean coversV4(LinkProperties lp, long limit) {
         if (lp == null) return false;
         List<long[]> ranges = new ArrayList<>();
         for (RouteInfo r : lp.getRoutes()) {
@@ -210,7 +214,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         for (long[] range : ranges) {
             if (range[0] > end) return false;
             end = Math.max(end, range[1]);
-            if (end == (1L << 32)) return true;
+            if (end >= limit) return true;
         }
         return false;
     }
@@ -253,9 +257,9 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
     private static final class LinkSnapshot {
         final LinkProperties properties;
         final int flags;
-        final boolean validatedMobile;
-        LinkSnapshot(LinkProperties properties, int flags, boolean validatedMobile) {
-            this.validatedMobile = validatedMobile;
+        final boolean validatedDefault;
+        LinkSnapshot(LinkProperties properties, int flags, boolean validatedDefault) {
+            this.validatedDefault = validatedDefault;
             this.properties = properties;
             this.flags = flags;
         }
@@ -265,18 +269,20 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         int value = indexBits(properties.getInterfaceName());
         // The delivered callback is authoritative; a synchronous query inside
         // that callback can still return the preceding capabilities.
-        boolean validatedMobile = false;
+        boolean validatedDefault = false;
         try {
             NetworkCapabilities caps = capabilities.containsKey(network)
                     ? capabilities.get(network) : cm.getNetworkCapabilities(network);
             value |= flags(caps);
-            validatedMobile = network.equals(defaultNetwork) && caps != null
-                    && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            validatedDefault = network.equals(defaultNetwork) && caps != null
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    && (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        // A split tunnel is not a default. Only tolerate omission
+                        // of multicast and reserved space (224.0.0.0 and up).
+                        ? coversV4(properties, 224L << 24)
+                        : caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN));
         } catch (RuntimeException ignored) { }
-        return new LinkSnapshot(properties, value, validatedMobile);
+        return new LinkSnapshot(properties, value, validatedDefault);
     }
 
     // network-v4 uses the transport bits and host index from tiann/iDroid #1685.
@@ -345,9 +351,10 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             try (DataOutputStream out = new DataOutputStream(new FileOutputStream(tmp))) {
                 for (LinkSnapshot snapshot : snapshots) {
                     LinkProperties properties = snapshot.properties;
-                    // Android may omit the stacked IPv4 default on a validated mobile
-                    // link. Publish a direct route only for that selected network.
-                    // ikernel still requires the live IPv4 probe to match its address.
+                    // A validated default may omit a stacked /0 or exclude reserved
+                    // ranges (VPN). Report a direct en0 path only for the selected
+                    // network. ikernel matches the live source, and Android still
+                    // routes each socket, including any VPN exclusions.
                     boolean hasDefault = hasFullV4Default(properties);
                     byte[] gateway = hasDefault ? selectDefaultGateway(properties.getRoutes()) : new byte[4];
                     for (LinkAddress a : properties.getLinkAddresses()) {
@@ -361,7 +368,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                         out.write(addrBytes);
                         out.writeInt(mask);
                         out.write(gateway);
-                        out.writeInt(snapshot.flags | (hasDefault || snapshot.validatedMobile ? 1 : 0));
+                        out.writeInt(snapshot.flags | (hasDefault || snapshot.validatedDefault ? 1 : 0));
                     }
                 }
             }
