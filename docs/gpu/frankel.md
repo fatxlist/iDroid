@@ -117,3 +117,57 @@ frame-rate improvement.
   Check PowerVR allocation failures and readback traces before changing
   bind sizes or adding a staging copy. The app does not manage unrelated
   Android processes through ADB.
+
+## Stage 3 experiments
+
+Compare with `d05a85ad` on the same phone. The GPU host now snapshots up to
+four pending IOSurface writers inline while it drops the surface lock.
+Longer lists still use a complete independent copy. Reinstalling an APK
+retains compiled caches when the system fingerprint, host, GPU library,
+compiler and guest graphics bundle match. The first boot after the old
+single-line marker resets the caches once. Measure subsequent launches
+separately.
+
+### Thermal pacing
+
+Create the marker with `adb shell run-as dev.idroid.panel touch files/thermal-pacing`
+and restart the activity. At Android SEVERE or above the guest refresh
+request is capped at 60 Hz. MODERATE retains the previous decision and
+LIGHT or below releases the cap. A lower system rate still wins.
+Remove the marker with `adb shell run-as dev.idroid.panel rm -f files/thermal-pacing`
+and restart the activity to restore normal pacing. Compare sustained frame
+gaps at the same starting temperature.
+
+### Native builds
+
+Rust release builds already use ThinLTO. Use `IDROID_THINLTO=ON scripts/build.sh`
+for the kernel and `IDROID_THINLTO=ON scripts/build-gpu.sh host` for the
+C++ GPU host. Each switch defaults to OFF. Compare the two separately.
+Guest callbacks in avc.cpp stay outside LTO to retain their ABI flags.
+
+### GPU host profile
+
+Build the library first. Use the same Android NDK and source revision for
+collection and use. Package the instrumented host in a test APK, exercise
+Home, App Library, widgets and video, then stop the guest normally.
+The SIGTERM waiter writes counters before exiting. Force-stop loses data.
+
+```sh
+IDROID_HOST_PGO=collect scripts/build-gpu.sh host
+scripts/build-apk.sh
+```
+
+With the training APK installed and the workload complete, export just
+the raw profiles from the app's private GPU directory into a fresh folder.
+
+```sh
+profiles=$(mktemp -d)
+adb exec-out 'run-as dev.idroid.panel sh -c "cd files/gpu && tar cf - default_*.profraw"' | tar xf - -C "$profiles"
+"$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-profdata merge \
+  "$profiles"/*.profraw -o "$profiles/host.profdata"
+IDROID_HOST_PGO="$profiles/host.profdata" scripts/build-gpu.sh host
+scripts/build-apk.sh
+```
+
+Keep training builds out of performance comparisons. Use an ordinary host
+build without IDROID_HOST_PGO as the control.
