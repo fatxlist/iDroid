@@ -1605,6 +1605,7 @@ constexpr uint32_t kFrameInfoCount = sizeof kFrameInfoNames / sizeof kFrameInfoN
 constexpr uint32_t kFramePresentation = 1u << 0, kFrameRequested = 1u << 1;
 
 struct FrameInfo {
+  FramePace pace;
   std::mutex lock;  // all of it
   uint32_t* queue = nullptr;  // mapped in the guest
   uint32_t notify_port = 0;   // the client's receive right, by name
@@ -1665,9 +1666,8 @@ uint64_t ns_of_mach_time(uint64_t mach) {
 // 2 ms at 60 Hz, and a refresh told longer ago says too little of where the screen's are now).
 // `*lead_ns`: how long before a refresh the screen's compositor takes its pictures, as
 // measured. 0 where nothing tells the swaps' times, or none was told yet.
-uint64_t frame_info_asked_glass(uint64_t requested, uint64_t period_ns, uint64_t* lead_ns) {
-  FrameInfo& f = g_frame_info;
-  std::lock_guard<std::mutex> hold(f.lock);
+// Caller holds f.lock through recording the target for this swap.
+uint64_t frame_info_asked_glass(const FrameInfo& f, uint64_t requested, uint64_t period_ns, uint64_t* lead_ns) {
   if (!f.on || !requested || !period_ns || !f.lead_ns || !f.glass_ns) return 0;
   const uint64_t lead = g_glass_lead_us >= 0 ? static_cast<uint64_t>(g_glass_lead_us) * 1000 : f.lead_ns;
   uint64_t asked = ns_of_mach_time(requested) + lead;
@@ -1691,6 +1691,7 @@ void frame_info_tell(uint32_t swap, uint64_t glass_ns, uint64_t lead_ns) {
   const uint64_t now = commpage::absolute_time();
   uint64_t when;
   if (glass_ns) {
+    f.pace.shown(swap, glass_ns);
     f.glass_ns = glass_ns;
     if (lead_ns && lead_ns < 100000000ull) {
       f.leads[f.lead_count++ % FrameInfo::kLeads] = lead_ns;
@@ -2056,7 +2057,6 @@ void* show_swaps(void*) {
   pthread_setname_np(pthread_self(), "display-swap");
   setpriority(PRIO_PROCESS, 0, -8);
   std::vector<SwapEvent> shown;  // the signals of the swap on the glass
-  FramePace pace;
   bool settle = false;
   for (;;) {
     Swap swap;
@@ -2094,10 +2094,19 @@ void* show_swaps(void*) {
     // (kernel/frame_pace.h): of a picture the host's display shows, whose times the screen tells.
     const uint64_t period_ns = hostlink::g_refresh_hz > 0 ? 1000000000ull / hostlink::g_refresh_hz : 0;
     uint64_t asked_ns = 0, lead_ns = 0, not_before_ns = 0;
-    if (g_frame_pace && !composed) asked_ns = frame_info_asked_glass(swap.requested, period_ns, &lead_ns);
-    // A time far from the swap's own is no refresh its compositor drew it for.
-    if (asked_ns + 2 * period_ns < swap.queued_ns || asked_ns > swap.queued_ns + 8 * period_ns + lead_ns) asked_ns = 0;
-    if (asked_ns) not_before_ns = pace.not_before(asked_ns, swap.queued_ns, period_ns);
+    uint32_t kept = 0;
+    if (g_frame_pace && !composed) {
+      auto& f = g_frame_info;
+      std::lock_guard<std::mutex> hold(f.lock);
+      asked_ns = frame_info_asked_glass(f, swap.requested, period_ns, &lead_ns);
+      // Reject stale targets before adding them to the feedback window.
+      if (asked_ns + 2 * period_ns < swap.queued_ns || asked_ns > swap.queued_ns + 8 * period_ns + lead_ns)
+        asked_ns = 0;
+      if (asked_ns) {
+        not_before_ns = f.pace.not_before(swap.id, asked_ns, swap.queued_ns, lead_ns, period_ns);
+        kept = f.pace.later();
+      }
+    }
     if (composed) {
       for (const SwapEvent& e : swap.waits)
         if (!gpu::event_wait(e.name, e.value, kSwapWaitMs)) wait_failed(swap.id, e);
@@ -2116,13 +2125,15 @@ void* show_swaps(void*) {
     }
     if (asked_ns && copied) {
       const uint64_t sent_ns = frames_now_ns();
-      const uint32_t kept = pace.later();
-      pace.sent(asked_ns, sent_ns, lead_ns, period_ns);
+      {
+        std::lock_guard<std::mutex> hold(g_frame_info.lock);
+        g_frame_info.pace.returned(swap.id, sent_ns);
+      }
       if (trace_frames)
         logf("frame pace: swap %u asks for the refresh %lld us after it was given, its picture kept %u refreshes "
-             "later; sent %lld us before that refresh's pictures are taken (%u later from here)",
+             "later; sent %lld us before that refresh's pictures are taken",
              swap.id, (long long)(asked_ns - swap.queued_ns) / 1000, kept,
-             ((long long)(asked_ns - lead_ns) - (long long)sent_ns) / 1000, pace.later());
+             ((long long)(asked_ns - lead_ns) - (long long)sent_ns) / 1000);
     }
     if (swap.held) iosurface::unhold(swap.surface);
     if (trace_frames) frames_note(taken_ms, swap.queued_ns / 1000000);

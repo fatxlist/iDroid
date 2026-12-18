@@ -75,6 +75,7 @@ EXPECTED_HOST_ORDER = [
     "clipboardrestoretest",
     "displaygatetest",
     "qostest",
+    "workqueue_pending",
     "workqtest",
     "locktest",
 ]

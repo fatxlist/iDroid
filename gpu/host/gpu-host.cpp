@@ -98,6 +98,7 @@
 
 #include "gpu_link.h"
 
+#include "control_wait.hpp"
 #include "display_out.hpp"
 #include "frame_hint.hpp"
 #include "gpu_perf.hpp"
@@ -1085,18 +1086,21 @@ class Host {
     perf_.apply_placement();
     const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     uint64_t serviced = 0;
+    struct PendingReply {
+      uint64_t seqno;
+      uint32_t type;
+      std::vector<uint8_t> bytes;
+    };
+    std::vector<PendingReply> pending_replies;
+    // Retain the batch storage across interrupts. The service thread drains
+    // it before rearming the ring, even for a single pipeline reply.
+    pending_replies.reserve(64);
     for (;;) {
       {
         std::unique_lock<std::mutex> hold(irq_lock_);
         irq_changed_.wait(hold, [&] { return raised_ != serviced; });
         serviced = raised_;
       }
-      struct PendingReply {
-        uint64_t seqno;
-        uint32_t type;
-        std::vector<uint8_t> bytes;
-      };
-      std::vector<PendingReply> pending_replies;
       auto flush_control = [&]() {
         if (!pending_replies.empty()) {
           bool deferred_answered = false;
@@ -1163,8 +1167,10 @@ class Host {
             copies_.complete(h.seqno, CopyState::kDrawn);
             continue;
           }
-          std::vector<uint8_t> bytes(rsize);
-          memcpy(bytes.data(), const_cast<uint8_t*>(rec), rsize);
+          // Copy once before releasing the ring record. Constructing a sized
+          // vector first would also zero every byte of the reflection.
+          const auto* start = const_cast<const uint8_t*>(rec);
+          std::vector<uint8_t> bytes(start, start + rsize);
           consumed_ += rsize;
           store64(ring0_complete() + kConsumer, consumed_);
           if (h.type == RGFX_EVT_COMPLETE && present_answered(h.seqno, status_of(bytes))) continue;
@@ -1298,7 +1304,8 @@ class Host {
 
   template <typename Gone>
   int32_t post(ControlMessage message, uint32_t reply_type, std::vector<uint8_t>* reply,
-               uint64_t* out_seqno, Gone gone, bool is_seed = false, uint32_t seed_order = 0) {
+               uint64_t* out_seqno, Gone gone, bool is_seed = false, uint32_t seed_order = 0,
+               const std::atomic<bool>* closed = nullptr) {
     uint64_t seqno;
     {
       std::lock_guard<std::mutex> posting(post_lock_);
@@ -1314,24 +1321,13 @@ class Host {
     if (out_seqno) *out_seqno = seqno;
     if (reply_type == 0) return kIOReturnSuccess;
     std::unique_lock<std::mutex> hold(lock_);
-    int32_t r = kIOReturnSuccess;
-    // Only this caller erases its entry. Other posts leave the map iterator valid.
+    // Only this caller erases its stable node, after the final wait.
     auto it = waiters_.find(seqno);
     Waiter& waiter = it->second;
-    while (!waiter.done) {
-      waiter.changed.wait_for(hold, std::chrono::milliseconds(200));
-      if (waiter.done) break;
-      hold.unlock();  // (the caller's question may post)
-      const bool is_gone = gone();
-      hold.lock();
-      if (is_gone && !waiter.done) {
-        r = kIOReturnAborted;
-        break;
-      }
-    }
-    if (r == kIOReturnSuccess && reply) *reply = std::move(waiter.reply);
+    const bool answered = wait_for_control_reply(hold, waiter.changed, waiter.done, closed, gone);
+    if (answered && reply) *reply = std::move(waiter.reply);
     waiters_.erase(it);
-    return r;
+    return answered ? kIOReturnSuccess : kIOReturnAborted;
   }
   int32_t post(ControlMessage message, uint32_t reply_type = 0, std::vector<uint8_t>* reply = nullptr) {
     return post(message, reply_type, reply, nullptr, [] { return false; });
@@ -2205,7 +2201,7 @@ class Host {
           }
         }
         if (!deferred && r == kIOReturnSuccess) {
-          r = post({struct_in, size}, reply_type, &reply, &seqno, gone);
+          r = post({struct_in, size}, reply_type, &reply, &seqno, gone, false, 0, &c.closed);
           if (r == kIOReturnSuccess && pipeline && shared_pipelines_) {
             std::lock_guard<std::mutex> hold(lock_);
             shared_pipelines_->learn(reply.data(), static_cast<uint32_t>(reply.size()));

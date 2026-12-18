@@ -117,7 +117,6 @@ struct Kq {
 };
 
 constexpr int kMaxKnotes = 16384;
-constexpr int kMaxKqs = 4096;
 constexpr int kWlHash = 8192;  // power of 2, >= 2 * kMaxKqs
 constexpr uint32_t NOTE_WL_THREAD_REQUEST = 0x1, NOTE_WL_SYNC_WAIT = 0x4, NOTE_WL_SYNC_WAKE = 0x8,
                    NOTE_WL_END_OWNERSHIP = 0x20, NOTE_WL_DISCOVER_OWNER = 0x80,
@@ -980,7 +979,10 @@ int apply(int kq, const Kev& c) {
       while (i >= 0 && g_knotes[i].busy) {
         uint32_t seq = g_busy_seq.load(std::memory_order_acquire);
         temp_unlock();
-        futex_call(&g_busy_seq, FUTEX_WAIT_PRIVATE, static_cast<int>(seq));
+        {
+          threads::BlockingGuard bg;
+          futex_call(&g_busy_seq, FUTEX_WAIT_PRIVATE, static_cast<int>(seq));
+        }
         g_lock.lock();
         if (c.filter == EVFILT_MACHPORT) {
           // A new watch for this port may now be first, or reuse the one-shot slot.
@@ -1749,7 +1751,10 @@ int apply_workloop(int kq, const Kev& c) {
       while (mine() && !g_knotes[i].wl_woken) {
         uint32_t seq = g_wl_seq[i].load(std::memory_order_acquire);
         temp_unlock();
-        futex_call(&g_wl_seq[i], FUTEX_WAIT_PRIVATE, static_cast<int>(seq));
+        {
+          threads::BlockingGuard bg;
+          futex_call(&g_wl_seq[i], FUTEX_WAIT_PRIVATE, static_cast<int>(seq));
+        }
         g_lock.lock();
       }
       --g_wl_waiters[i];
@@ -2327,7 +2332,10 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
       rel = {static_cast<time_t>(left / 1000000000), static_cast<long>(left % 1000000000)};
       tp = &rel;
     }
-    futex_call(&g_kqs[kq].seq, FUTEX_WAIT_PRIVATE, static_cast<int>(seq), tp);
+    {
+      threads::BlockingGuard bg;
+      futex_call(&g_kqs[kq].seq, FUTEX_WAIT_PRIVATE, static_cast<int>(seq), tp);
+    }
     g_kqs[kq].waiters.fetch_sub(1, std::memory_order_release);
     // thread_terminate has interrupted the wait: the thread ends without taking events.
     if (thread_ending()) {

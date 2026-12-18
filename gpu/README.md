@@ -378,10 +378,11 @@ and SurfaceFlinger. Three things keep the frames one to a refresh on that way:
   just after: two in one refresh, the first never seen, and none in the next. Each swap says
   which refresh it is for (its requested presentation time); the host sends that time ahead
   of the frame ('IDTM') and the app gives it to SurfaceFlinger as the transaction's desired
-  present time, so a picture that is early waits for its refresh. How many refreshes after
-  the one asked for a picture is shown follows what the way takes: more at once when a
-  picture is sent too late for its refresh, fewer only after seconds without that, and never
-  more than two sixtieths of a second in all (one refresh more at 60 Hz, three at 120 Hz).
+  present time, so a picture that is early waits for its refresh. The kernel matches each
+  presentation timestamp to its swap. Three missed targets in six reports add one refresh
+  of buffering, capped at one extra refresh at 60 Hz and three at 120 Hz. Sixteen consecutive
+  on-time frames with enough headroom remove a refresh during motion. A refresh rate change
+  or a gap of 120 refreshes resets the estimate.
   `ikernel --no-frame-pace` shows every picture as soon as it can be; `--log frames` prints
   each swap's `frame pace:` line.
 - **A frame's transaction is its buffer and nothing else** (`app/jni/display.c`): the

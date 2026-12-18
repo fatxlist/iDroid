@@ -39,6 +39,7 @@
 #include "kevent.h"
 #include "log.h"
 #include "proc.h"
+#include "threads.h"
 #include "torch.h"
 #include "wifi.h"
 #include "memobj.h"
@@ -2258,8 +2259,12 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
         }
       }
       int sflags = flags | MSG_NOSIGNAL;
-      ssize_t sr = icmp_send_packet(fd, flat.data(), flat.size(), sflags,
-                                    h.name ? peer.ptr() : nullptr, h.name ? peer.len : 0, &control);
+      ssize_t sr;
+      {
+        threads::BlockingGuard bg(!(sflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
+        sr = icmp_send_packet(fd, flat.data(), flat.size(), sflags,
+                              h.name ? peer.ptr() : nullptr, h.name ? peer.len : 0, &control);
+      }
       return host(sr);
     }
     if (is_icmp_v6_fd(fd)) {
@@ -2285,8 +2290,12 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     int sflags = flags | MSG_NOSIGNAL | (is_inert_ctl(fd) || dgram ? MSG_DONTWAIT : 0);
     size_t size = 0;
     for (int32_t i = 0; i < h.count; ++i) size += h.iov[i].iov_len;
-    long r = sendmsg(fd, &msg, sflags);
-    if (r < 0 && !h.name && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, sflags);
+    long r;
+    {
+      threads::BlockingGuard bg(!(sflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
+      r = sendmsg(fd, &msg, sflags);
+      if (r < 0 && !h.name && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, sflags);
+    }
     return send_result(fd, peer, h.name != 0, dgram, r, size);
   }
   if (is_icmp_v4_fd(fd)) {
@@ -2296,8 +2305,12 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     sockaddr_storage icmp_peer{};
     socklen_t icmp_peer_len = 0;
     bool icmp_trunc = false;
-    ssize_t ir = icmp_recv_packet(fd, flat.empty() ? nullptr : flat.data(), flat.size(), flags,
-                                  &icmp_peer, &icmp_peer_len, &icmp_trunc);
+    ssize_t ir;
+    {
+      threads::BlockingGuard bg(!(flags & MSG_DONTWAIT) && threads::fd_may_block(fd));
+      ir = icmp_recv_packet(fd, flat.empty() ? nullptr : flat.data(), flat.size(), flags,
+                            &icmp_peer, &icmp_peer_len, &icmp_trunc);
+    }
     if (ir < 0) return Sys::fail(d::err(errno));
     size_t rem = static_cast<size_t>(ir), off = 0;
     for (int32_t i = 0; i < h.count && rem > 0; ++i) {
@@ -2333,15 +2346,19 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     msg.msg_name = peer.ptr();
     msg.msg_namelen = peer.len;
   }
-  ssize_t r = recvmsg(fd, &msg, flags);
-  if (r < 0 && errno == EFAULT) {
-    bool prepared = false;
-    for (int32_t i = 0; i < h.count; ++i) {
-      if (h.iov[i].iov_len &&
-          memobj::prepare_write(reinterpret_cast<uint64_t>(h.iov[i].iov_base), h.iov[i].iov_len))
-        prepared = true;
+  ssize_t r;
+  {
+    threads::BlockingGuard bg(!(flags & MSG_DONTWAIT) && threads::fd_may_block(fd));
+    r = recvmsg(fd, &msg, flags);
+    if (r < 0 && errno == EFAULT) {
+      bool prepared = false;
+      for (int32_t i = 0; i < h.count; ++i) {
+        if (h.iov[i].iov_len &&
+            memobj::prepare_write(reinterpret_cast<uint64_t>(h.iov[i].iov_base), h.iov[i].iov_len))
+          prepared = true;
+      }
+      if (prepared) r = recvmsg(fd, &msg, flags);
     }
-    if (prepared) r = recvmsg(fd, &msg, flags);
   }
   if (r < 0) return Sys::fail(d::err(errno));
   if (r >= 8 && icmp6_rx) {
@@ -2557,7 +2574,11 @@ Sys connect_socket(int fd, Address& dst) {
     kevent::socket_ready(fd);
     return Sys::fail(d::err(ENETUNREACH));
   }
-  Sys result = host(connect(fd, dst.ptr(), dst.len));
+  Sys result;
+  {
+    threads::BlockingGuard bg(threads::fd_may_block(fd));
+    result = host(connect(fd, dst.ptr(), dst.len));
+  }
   if (diagnostic) logf("network check: IPv%d connect result=%d",
                        dst.storage.ss_family == AF_INET ? 4 : 6, static_cast<int>(result.err));
   if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
@@ -4290,16 +4311,21 @@ Sys resolve4(const uint64_t* a) {
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
   sockaddr_un server{AF_UNIX, "/dev/socket/dnsproxyd"};
   bool used_android_dns = false;
-  if (connect(fd, reinterpret_cast<sockaddr*>(&server), sizeof server) == 0) {
-    used_android_dns = true;
-    query_dnsproxyd_stream(fd, name, a[5], stage, stage_cap, &out_len);
-  }
-  close(fd);
-  // Only an unreachable resolver socket falls back: a connected dnsproxyd that
-  // answers nothing (a negative answer, or strict Private DNS refusing plain
-  // queries) is Android's answer to respect, not a cue to retry over UDP.
-  if (!used_android_dns) {
-    resolve4_linux_dns(name, a[5], stage, stage_cap, &out_len);
+  {
+    // DNS resolution can block for seconds on dnsproxyd or UDP nameservers;
+    // release constrained workqueue concurrency while waiting on the host.
+    threads::BlockingGuard bg;
+    if (connect(fd, reinterpret_cast<sockaddr*>(&server), sizeof server) == 0) {
+      used_android_dns = true;
+      query_dnsproxyd_stream(fd, name, a[5], stage, stage_cap, &out_len);
+    }
+    close(fd);
+    // Only an unreachable resolver socket falls back: a connected dnsproxyd that
+    // answers nothing (a negative answer, or strict Private DNS refusing plain
+    // queries) is Android's answer to respect, not a cue to retry over UDP.
+    if (!used_android_dns) {
+      resolve4_linux_dns(name, a[5], stage, stage_cap, &out_len);
+    }
   }
   if (out_len && !copy_out(a[2], stage, out_len)) return Sys::fail(d::EFAULT_);
   if (!copy_out(a[3], &out_len, sizeof out_len)) return Sys::fail(d::EFAULT_);
@@ -4372,7 +4398,8 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         bool done = false;
         if ((e = lo_route(fd, addr, n == B_bind, &done))) *out = Sys::fail(e);
         else if (done) *out = Sys::ok();
-        else *out = n == B_bind ? host(bind(fd, addr.ptr(), addr.len)) : lo_connected(fd, addr, connect_socket(fd, addr));
+        else if (n == B_bind) *out = host(bind(fd, addr.ptr(), addr.len));
+        else *out = lo_connected(fd, addr, connect_socket(fd, addr));
       }
       return true;
     }
@@ -4395,9 +4422,12 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
           if (a[2]) memobj::prepare_write(a[1], a[2]);
           sockaddr_storage icmp_peer{};
           socklen_t icmp_peer_len = 0;
-          r = icmp_recv_packet(fd, a[2] ? gp<uint8_t>(a[1]) : nullptr, a[2],
-                               message_flags(a[3]), dst ? &icmp_peer : nullptr,
-                               dst ? &icmp_peer_len : nullptr);
+          const int rflags = message_flags(a[3]);
+          {
+            threads::BlockingGuard bg(!(rflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
+            r = icmp_recv_packet(fd, a[2] ? gp<uint8_t>(a[1]) : nullptr, a[2], rflags,
+                                 dst ? &icmp_peer : nullptr, dst ? &icmp_peer_len : nullptr);
+          }
           if (r >= 0 && dst && icmp_peer_len > 0) {
             memcpy(&addr.storage, &icmp_peer, icmp_peer_len);
             addr.len = icmp_peer_len;
@@ -4410,8 +4440,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
                             (dst || icmp6_rx) ? addr.ptr() : nullptr,
                             (dst || icmp6_rx) ? &addr.len : nullptr);
           };
-          r = receive();
-          if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
+          {
+            threads::BlockingGuard bg(!(rflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
+            r = receive();
+            if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
+          }
           if (r >= 8 && a[2] >= 8 && icmp6_rx) {
             uint8_t hdr8[8];
             if (copy_in(hdr8, a[1], 8)) {
@@ -4449,8 +4482,12 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         if (a[2] > 65536) { *out = Sys::fail(d::EINVAL_); return true; }
         if (a[2] && !vm::range_in_guest(a[1], a[2])) { *out = Sys::fail(d::EFAULT_); return true; }
         int sflags = MSG_NOSIGNAL | message_flags(a[3]);
-        ssize_t sr = icmp_send_packet(fd, gp<const uint8_t>(a[1]), a[2], sflags,
-                                      a[4] ? addr.ptr() : nullptr, a[4] ? addr.len : 0);
+        ssize_t sr;
+        {
+          threads::BlockingGuard bg(!(sflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
+          sr = icmp_send_packet(fd, gp<const uint8_t>(a[1]), a[2], sflags,
+                                a[4] ? addr.ptr() : nullptr, a[4] ? addr.len : 0);
+        }
         *out = host(sr);
         return true;
       }
@@ -4463,8 +4500,12 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       auto send = [&] {
         return sendto(fd, gp<void>(a[1]), a[2], sflags, a[4] ? addr.ptr() : nullptr, a[4] ? addr.len : 0);
       };
-      long r = e ? -1 : send();
-      if (!e && r < 0 && !a[4] && net_lo_reconnect(fd)) r = send();
+      long r = -1;
+      if (!e) {
+        threads::BlockingGuard bg(!(sflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
+        r = send();
+        if (r < 0 && !a[4] && net_lo_reconnect(fd)) r = send();
+      }
       *out = e ? Sys::fail(e) : send_result(fd, addr, a[4] != 0, dgram, r, a[2]);
       return true;
     }
@@ -4496,7 +4537,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       uint64_t done = 0;
       for (; done < count; ++done) {
         uint64_t m = a[1] + done * kSize;
-        Sys r = socket_message(fd, m, done ? flags | MSG_DONTWAIT : flags, receive);
+        Sys r = socket_message(fd, m, done ? (flags | MSG_DONTWAIT) : flags, receive);
         if (r.err) {
           if (!done) *out = r;
           break;
@@ -4513,7 +4554,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       *out = listen_socket(fd, static_cast<int>(a[1]));
       if (!out->err) kevent::socket_ready(fd);
       return true;
-    case B_accept: case B_accept_nocancel: *out = accept_socket(fd, a[1], a[2]); return true;
+    case B_accept: case B_accept_nocancel: {
+      threads::BlockingGuard bg(threads::fd_may_block(fd));
+      *out = accept_socket(fd, a[1], a[2]);
+      return true;
+    }
     case B_shutdown: *out = host(shutdown(fd, a[1])); return true;
     case B_getsockopt: case B_setsockopt:
       *out = socket_option(fd, a, n == B_getsockopt);

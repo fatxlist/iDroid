@@ -95,6 +95,7 @@ HOST_TESTS="
   clipboardrestoretest
   displaygatetest
   qostest
+  workqueue_pending
 "
 
 have_prebuilt_tests() {
@@ -229,6 +230,7 @@ if [ -x "$CXX" ]; then
   link_test clipboardrestoretest tests/host/clipboardrestoretest.cpp
   link_test displaygatetest tests/host/displaygatetest.cpp
   link_test qostest        tests/host/qostest.cpp
+  link_test workqueue_pending tests/host/workqueue_pending.cpp
   wait_pool
   rm -rf "$OBJ"
 elif [ "$1" = build ] || [ "$TARGET" != local ]; then
@@ -468,6 +470,11 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/qostest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/qostest.cpp -o build/host/qostest
+fi
+# Portable pending-order regression; no firmware or full kernel needed.
+if [ "$TARGET" = local ] && [ ! -x build/host/workqueue_pending ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/workqueue_pending.cpp -o build/host/workqueue_pending
 fi
 # Exercise the native Linux workqueue and its guest upcall, with no firmware.
 if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
