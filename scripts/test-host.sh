@@ -30,6 +30,7 @@ PREBUILT_TESTS="
   stattest
   threadinfotest
   torchtest
+  tsdtest
   waittest
 "
 
@@ -79,6 +80,7 @@ HOST_TESTS="
   aiotest
   shareabletest
   threadinfotest
+  tsdtest
   pacgatest
   shmtest
   inocachetest
@@ -193,6 +195,7 @@ if [ -x "$CXX" ]; then
   link_test framepacetest  tests/host/framepacetest.cpp
   link_test gpulocktest    tests/host/gpulocktest.cpp kernel/gpu.cpp
   link_test peerwatchtest  tests/host/peerwatchtest.cpp
+  link_test tsdtest        tests/host/tsdtest.cpp
   link_test pacgatest      tests/host/pacgatest.cpp kernel/pacga.cpp
   link_test keventidletest tests/host/keventidletest.cpp "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/log.o"
   link_test keventdeletetest tests/host/keventdeletetest.cpp
@@ -460,6 +463,11 @@ if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
   # shellcheck disable=SC2086
   "${CXX_HOST:-c++}" -static $wq_objs -o build/host/workqtest
   rm -rf "$WQOBJ"
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/tsdtest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -static -pthread \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/tsdtest.cpp -o build/host/tsdtest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/pacgatest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
