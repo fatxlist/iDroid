@@ -69,11 +69,43 @@ both builds.
 | Remaining fixes | #2665, #2666, #2668 and #2719 cover IPC, local storage, idle GPU sockets and descriptor replacement. |
 | Already present | #2397, #2400, #2447, #2448, #2449, #2486, #2716, #2717 and #2723. |
 
+## Pixel 10 stage 2
+
+Compare against `cd16a9ff` with the same iOS image and the three experiments
+above disabled. Use the same display refresh and similar starting battery
+temperature. Compare first launch and warmed caches separately.
+
+- #3304 links prefixed jemalloc into the Android GPU library. The NDK build
+  uses 16 KiB allocator pages and dynamic TLS. The APK carries the notices
+  from Cargo's resolved packages. Compare gpu-host PSS after boot, repeated
+  app launches and a return to idle. An allocator can retain more memory
+  even if it reduces contention.
+- #3225 scales the pool at startup with the available CPU count, up to six
+  workers. With a known scanout owner, other contexts may hold up to three
+  slots for pipeline and prepass work. With four or more queued jobs the
+  owner may use up to five. Before first scanout any context can use this
+  burst allowance. The last worker stays available for dependencies and
+  library builds retain priority. The queue controls admission, without
+  cancelling running work or monitoring phone temperature.
+- #3172 tracks heap placement overlap when reusing clean shadow regions.
+  #3173 limits flushes to dirty spans reached on non-coherent blocks with
+  announced host writes. Other blocks retain conservative maintenance.
+  Repeat App Library and widget drags, then play and seek video and resume
+  from background. Check for stale frames and incorrect blur or colours.
+- Selected #3232 changes skip broadcasts with no interested panel client,
+  skip searches of empty control and Wi-Fi socket tables, move contended
+  futex operations out of the fast path, precompute the commpage interval
+  and replace the shared allocator's size-class scan. The shared memory
+  layout, fast SVC and guest file caches are unchanged.
+
+Record p95 frame gaps, GPU host PSS and battery temperature after a
+sustained run. A shorter first launch alone does not establish a sustained
+frame-rate improvement.
+
 ## Candidates requiring separate validation
 
-- #3171 and #3173 conflict with the pinned texture and coherence sources.
-  Validate transient memory support and shared CPU writes before changing
-  the PowerVR path. #3106 overlaps the fork's surface and queue bookkeeping.
+- #3171 needs PowerVR transient memory support checks.
+  #3106 overlaps the fork's surface and queue bookkeeping.
 - #2856 changes thread startup, termination and socket accounting. The port keeps the fork's
   initial QoS. Check thread creation on hardware with fast SVC enabled. #3139 depends
   on a different app cache key and needs a cold-start comparison.
