@@ -27,6 +27,7 @@ import java.util.ArrayList;
 final class NetworkCheck {
     // 主线程管理同一次检查。重新打开对话框只订阅现有任务，不再发出网络请求。
     private static NetworkCheck current;
+    static volatile String lastResult = "not run in this process";
     private final Device device;
     private final ArrayList<WeakReference<AlertDialog>> dialogs = new ArrayList<>();
     private String unseen;
@@ -136,6 +137,32 @@ final class NetworkCheck {
         else unseen = message;
     }
 
+    // A user-requested comparison on the same Android default route. Verify
+    // the hostname and chain without sending HTTP headers, cookies or files.
+    private static String androidTls(Context c) {
+        final String name = "example.com";
+        javax.net.ssl.SSLSocketFactory factory =
+                (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+        try (java.net.Socket tcp = new java.net.Socket()) {
+            tcp.connect(new java.net.InetSocketAddress(name, 443), 5000);
+            try (javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket)
+                    factory.createSocket(tcp, name, 443, true)) {
+                tls.setSoTimeout(5000);
+                javax.net.ssl.SSLParameters params = tls.getSSLParameters();
+                params.setEndpointIdentificationAlgorithm("HTTPS");
+                tls.setSSLParameters(params);
+                tls.startHandshake();
+                return c.getString(R.string.net_ok);
+            }
+        } catch (java.net.SocketTimeoutException e) {
+            return c.getString(R.string.net_timeout);
+        } catch (javax.net.ssl.SSLException e) {
+            return c.getString(R.string.net_tls);
+        } catch (IOException | RuntimeException e) {
+            return c.getString(R.string.net_failed);
+        }
+    }
+
     private static String check(Context c, Device device) throws IOException, ErrnoException {
         if (Device.current(c) != device || !device.ios() || !device.installed(c))
             return c.getString(R.string.net_not_running);
@@ -156,7 +183,14 @@ final class NetworkCheck {
                 if (NetworkReport.complete(codes, n)) break;
                 SystemClock.sleep(150);
             }
-            return report(c, device.system, new String(codes, 0, n, StandardCharsets.US_ASCII));
+            String raw = new String(codes, 0, n, StandardCharsets.US_ASCII);
+            String guest = report(c, device.system, raw);
+            String stages = NetworkReport.stages(raw);
+            if (stages != null && stages.startsWith("++") && stages.charAt(2) != '+') {
+                guest += "\n" + c.getString(R.string.net_android_tls, androidTls(c));
+            }
+            lastResult = androidNetwork(c) + "\n" + guest;
+            return guest;
         } finally {
             try { Os.close(fd); } finally { Files.deleteIfExists(file.toPath()); }
         }

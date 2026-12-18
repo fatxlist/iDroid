@@ -44,6 +44,12 @@ final class CameraLink implements Closeable {
     static final String HAS_WIDE = "camera_has_ultra_wide";
     static final String PREFER_WIDE = "iphone_prefer_ultra_wide";
     static final int REQUEST = 71;
+    // The Settings activity may open after Camera2 has already paused.
+    // Keep counters only, never frame contents or camera identifiers.
+    private static volatile long previewFrames, photoFrames, replacedFrames;
+    static String deliverySummary() {
+        return "preview=" + previewFrames + " still=" + photoFrames + " replaced=" + replacedFrames;
+    }
     private final Activity activity;
     private final HandlerThread thread = new HandlerThread("camera-frames", android.os.Process.THREAD_PRIORITY_DISPLAY);
     private final Handler handler;
@@ -599,7 +605,10 @@ final class CameraLink implements Closeable {
                 if (sending) {
                     // A short socket stall shouldn't cost the recorder a frame. On
                     // longer stalls keep draining Camera2 and replace stale previews.
-                    if (pending != null) pending.close();
+                    if (pending != null) {
+                        pending.close();
+                        replacedFrames++;
+                    }
                     pending = next;
                     return;
                 }
@@ -626,7 +635,11 @@ final class CameraLink implements Closeable {
                 }
                 sending = true;
                 sender.post(() -> {
-                    try { out.write(frame); }
+                    try {
+                        out.write(frame);
+                        if (frame[0] == 0) previewFrames++;
+                        else photoFrames++;
+                    }
                     catch (IOException e) { disconnect(client.socket); }
                     handler.post(() -> {
                         sending = false;

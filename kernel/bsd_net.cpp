@@ -2175,6 +2175,21 @@ uint32_t control_to_guest(int fd, msghdr& msg, uint8_t* dst, uint32_t room, bool
 
 bool global_ipv6_unreachable(int fd, const sockaddr* sa);
 
+// Preserve ENETUNREACH on failed sends to unreachable global IPv6 destinations without
+// probing on the successful fast path.
+Sys send_result(int fd, const Address& dst, bool has_dst, bool dgram, long r, size_t size) {
+  if (r < 0 && has_dst && !lo_routed(dst)) {
+    int saved_errno = errno;
+    if ((saved_errno == ENETUNREACH || saved_errno == EHOSTUNREACH ||
+         saved_errno == EADDRNOTAVAIL || saved_errno == EACCES) &&
+        global_ipv6_unreachable(fd, reinterpret_cast<const sockaddr*>(&dst.storage))) {
+      return Sys::fail(d::err(ENETUNREACH));
+    }
+    errno = saved_errno;
+  }
+  return lo_sent(dst, dgram, r, size);
+}
+
 // Darwin's msghdr has 32-bit vector and control lengths. The iovec array
 // itself has the native arm64 layout.
 Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
@@ -2262,9 +2277,6 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     }
     bool dgram = local_dgram(fd);
     bool lo_udp = lo_routed(peer) || (dgram && lo_bound_port(fd) >= 0);
-    if (h.name && !lo_routed(peer) && global_ipv6_unreachable(fd, peer.ptr())) {
-      return Sys::fail(d::err(ENETUNREACH));
-    }
     if (h.control && h.control_len && !lo_udp) {
       if (int e = control_to_host(h.control, h.control_len, control)) return Sys::fail(e);
       msg.msg_control = control.empty() ? nullptr : control.data();
@@ -2275,7 +2287,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     for (int32_t i = 0; i < h.count; ++i) size += h.iov[i].iov_len;
     long r = sendmsg(fd, &msg, sflags);
     if (r < 0 && !h.name && net_lo_reconnect(fd)) r = sendmsg(fd, &msg, sflags);
-    return lo_sent(peer, dgram, r, size);
+    return send_result(fd, peer, h.name != 0, dgram, r, size);
   }
   if (is_icmp_v4_fd(fd)) {
     size_t total_cap = 0;
@@ -2522,11 +2534,32 @@ bool global_ipv6_unreachable(int fd, const sockaddr* sa) {
 }
 
 Sys connect_socket(int fd, Address& dst) {
+  // Network.framework can retry QUIC migration indefinitely without NECP
+  // flow registration. Give WebKit and the guest network check the same TCP
+  // fallback on both address families, for connect as well as connectx.
+  const bool https = (dst.storage.ss_family == AF_INET &&
+                      reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443)) ||
+                     (dst.storage.ss_family == AF_INET6 &&
+                      reinterpret_cast<sockaddr_in6*>(dst.ptr())->sin6_port == htons(443));
+  const bool diagnostic = https && !strcmp(g_exe_path, "/usr/libexec/idroid-installd");
+  if (https && (diagnostic || std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking"))) {
+    int type = 0;
+    socklen_t length = sizeof type;
+    if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM) {
+      // Wake filters installed before connect. Returning early from connectx
+      // used to leave these waiting indefinitely.
+      kevent::socket_ready(fd);
+      if (diagnostic) logf("network check: UDP/443 unavailable, trying TCP");
+      return Sys::fail(d::err(ENETUNREACH));
+    }
+  }
   if (!lo_routed(dst) && global_ipv6_unreachable(fd, dst.ptr())) {
     kevent::socket_ready(fd);
     return Sys::fail(d::err(ENETUNREACH));
   }
   Sys result = host(connect(fd, dst.ptr(), dst.len));
+  if (diagnostic) logf("network check: IPv%d connect result=%d",
+                       dst.storage.ss_family == AF_INET ? 4 : 6, static_cast<int>(result.err));
   if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
   else kevent::socket_ready(fd);
   return result;
@@ -4308,16 +4341,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       if ((ep.srcif && ep.srcif != kInterfaceIndex) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }
       Address dst, src;
       int e = dst.read(ep.dst, ep.dst_len);
-      // WebKit retries QUIC path migration indefinitely without NECP flow
-      // registrations. Let its TCP candidate win before it starts migrating.
-      if (!e && dst.storage.ss_family == AF_INET &&
-          reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443) &&
-          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
-        int type;
-        socklen_t length = sizeof type;
-        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
-          e = d::err(ENETUNREACH);
-      }
       if (!e && ep.src) {
         e = src.read(ep.src, ep.src_len, true);
         bool done = false;
@@ -4421,8 +4444,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       bool done;
       if (!e && a[4]) {
         e = lo_route(fd, addr, false, &done);
-        if (!e && !lo_routed(addr) && global_ipv6_unreachable(fd, addr.ptr()))
-          e = d::err(ENETUNREACH);
       }
       if (!e && is_icmp_v4_fd(fd)) {
         if (a[2] > 65536) { *out = Sys::fail(d::EINVAL_); return true; }
@@ -4444,7 +4465,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       };
       long r = e ? -1 : send();
       if (!e && r < 0 && !a[4] && net_lo_reconnect(fd)) r = send();
-      *out = e ? Sys::fail(e) : lo_sent(addr, dgram, r, a[2]);
+      *out = e ? Sys::fail(e) : send_result(fd, addr, a[4] != 0, dgram, r, a[2]);
       return true;
     }
     case B_sendmsg: case B_sendmsg_nocancel: case B_recvmsg: case B_recvmsg_nocancel: {
