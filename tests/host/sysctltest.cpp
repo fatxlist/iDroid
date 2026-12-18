@@ -6,6 +6,8 @@
 // Also exercises the production KERN_PROCARGS2 reply with exact-byte, capacity,
 // access-control and invalid-pointer checks.
 //   scripts/test-host.sh
+#include <sys/mman.h>
+#include <new>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -64,13 +66,25 @@ constexpr uint64_t kLenAddr = 0x20000;
 void check_procargs() {
   using namespace idroid;
   using trap::kern_procargs2;
-  // Let the real process_vm_readv/writev copy these test buffers, rather than
-  // reserving a guest address range in this standalone host test.
-  const uint64_t old_hi = vm::g_guest_hi;
-  vm::g_guest_hi = UINT64_MAX;
-  char expected[4 + path::kMax * 2 + 1], out[sizeof expected + 16];
+  // The iOS-only VM has fixed bounds. Use a hint, never overwrite a live mapping.
+  char expected[4 + path::kMax * 2 + 1];
+  struct Reply {
+    uint64_t size;
+    char data[sizeof expected + 16];
+  };
+  void* mem = mmap(reinterpret_cast<void*>(vm::kAllocHint), sizeof(Reply),
+                   PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mem == MAP_FAILED || !vm::range_in_guest(reinterpret_cast<uint64_t>(mem), sizeof(Reply))) {
+    if (mem != MAP_FAILED) munmap(mem, sizeof(Reply));
+    check(false, "map procargs buffers in the iOS address range");
+    return;
+  }
+  auto* reply = new (mem) Reply{};
+  auto& out = reply->data;
+  auto& size = reply->size;
   auto query = [&](int pid, uint64_t cap) {
-    return kern_procargs2(pid, reinterpret_cast<uint64_t>(out), reinterpret_cast<uint64_t>(&cap), 0);
+    size = cap;
+    return kern_procargs2(pid, reinterpret_cast<uint64_t>(out), reinterpret_cast<uint64_t>(&size), 0);
   };
   for (size_t length : {size_t{0}, size_t{1}, size_t{63}, size_t{511}, path::kMax - 1}) {
     memset(proc::executable, 'x', length);
@@ -81,7 +95,7 @@ void check_procargs() {
     const size_t len = length + 1, need = 4 + 2 * len + 1;
     memcpy(expected + 4, proc::executable, len);
     memcpy(expected + 4 + len, proc::executable, len);
-    uint64_t size = 0;
+    size = 0;
     auto r = kern_procargs2(42, 0, reinterpret_cast<uint64_t>(&size), 0);
     check(!r.err && size == need, "procargs exact size probe");
     for (size_t cap : {size_t{5}, need - 1, need, need + 16}) {
@@ -112,7 +126,8 @@ void check_procargs() {
   check(!query(42, sizeof out).err, "procargs same uid");
   proc::caller.euid = 0;
   check(!query(42, sizeof out).err, "procargs root caller");
-  uint64_t size = sizeof out, dest = reinterpret_cast<uint64_t>(out), len = reinterpret_cast<uint64_t>(&size);
+  size = sizeof out;
+  uint64_t dest = reinterpret_cast<uint64_t>(out), len = reinterpret_cast<uint64_t>(&size);
   check(kern_procargs2(42, dest, len, 1).err == d::EPERM_, "procargs read only");
   check(!kern_procargs2(42, 0, 0, 0).err, "procargs null reply");
   check(kern_procargs2(42, dest, 0, 0).err == d::EFAULT_, "procargs missing length");
@@ -120,7 +135,7 @@ void check_procargs() {
   check(kern_procargs2(42, 0, 1, 0).err == d::EFAULT_, "procargs invalid length write");
   check(kern_procargs2(42, 1, len, 0).err == d::EFAULT_ && size == sizeof out,
         "procargs invalid data preserves length");
-  vm::g_guest_hi = old_hi;
+  munmap(mem, sizeof(Reply));
 }
 
 }  // namespace

@@ -5,13 +5,36 @@ driver without root. The upstream references below refer to
 [tiann/iDroid](https://github.com/tiann/iDroid/pulls). The comparison used
 `10075dd9` upstream and `7716e8ff` in this fork.
 
-## Two independent frame timing experiments
+## Pixel 10 stage 1
 
-Keep one experiment off while measuring the other. Run the same guest build
+The next selective sync compares fork `0656d015` with tiann/iDroid through
+`6ed308b6`. The iOS kernel, APK target and system PowerVR driver stay in
+place. The patch series includes the clean shadow prerequisite from #2836,
+the per-mip shadow limits and barrier batching from #3301 and the MSAA
+copy-out and stand-in discard from #3216. Resolve images remain stored.
+The host requests nice +4 for named `rvg-compile-*` workers (#3226). A
+refusal leaves the worker running and the host retries on a later scan.
+
+This is a backport. The fork retains its split IPC copy-in path (#3248
+needs a separate port), QoS and workqueue policy (#3191 and #3069), and
+cache layout (#3103). Shader changes that depend on the upstream render
+encoder and small-floor patches were left out. Guest bundle source
+updates only take effect when the packaged guest bundle includes them.
+The APK workflow takes the guest bundle from prebuilt assets.
+
+## Three independent frame timing experiments
+
+Change one option at a time from the default configuration. Run the same guest build
 at the same display refresh setting. Repeat after warming the pipeline cache.
 Watch for stale frames when returning from the background and for colour or
 ordering errors during video playback.
 
+- [Direct display](https://github.com/tiann/iDroid/pull/3152) connects to
+  the launching app after checking its PID and UID. Add two separate lines
+  `--env` and `IDROID_DISPLAY_DIRECT=1` to `files/gpu-host.args` and restart
+  the guest. Confirm `the display: direct app link` in the host log. Check
+  background, resume and app restart. Remove the pair and restart to use
+  the relay again.
 - [Variable blur](../../gpu/README.md#pixel-10-variable-blur-comparison)
   controls the two additional Core Animation flags from #2559. They had
   been reverted locally in `505ccec`.
@@ -51,8 +74,8 @@ both builds.
 - #3171 and #3173 conflict with the pinned texture and coherence sources.
   Validate transient memory support and shared CPU writes before changing
   the PowerVR path. #3106 overlaps the fork's surface and queue bookkeeping.
-- #2856 changes thread startup, termination and socket accounting. Test the
-  interaction with the fork's fast syscall path separately. #3139 depends
+- #2856 changes thread startup, termination and socket accounting. The port keeps the fork's
+  initial QoS. Check thread creation on hardware with fast SVC enabled. #3139 depends
   on a different app cache key and needs a cold-start comparison.
 - OneiOS uses a different display stack. Its send-time acknowledgement
   would change the surface lifetime here. The iTensor YCbCr memo uses
