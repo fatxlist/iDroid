@@ -75,8 +75,10 @@ pid_t fork_guest() {
   iosurface::before_fork();
   vm::before_fork();
   probes_before_fork();
+  vm::share_before_fork();  // last: nothing fork_guest holds is taken under its lock
   pid_t child = ::fork();
   const int saved_errno = errno;
+  vm::share_after_fork();
   probes_after_fork();
   vm::after_fork();
   if (child == 0) {

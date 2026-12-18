@@ -2246,6 +2246,7 @@ void swap_end(Swap swap) {
   release_swaps(dropped);
 }
 
+extern std::mutex g_hid_lock;  // (input, below)
 }  // namespace
 
 void reset_after_fork() {
@@ -2267,6 +2268,9 @@ void reset_after_fork() {
   g_swaps_pid = 0;
   // (Its surfaces are the parent's: the child makes its own, should it show swaps.)
   new (&g_composer) Composer();
+  // Held, perhaps, by the parent's panel link and button threads, which are not here.
+  new (&g_front.lock) std::mutex();
+  new (&g_hid_lock) std::mutex();
 }
 
 namespace {
