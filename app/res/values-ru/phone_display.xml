@@ -1,4 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_quality_balanced">Сбалансированное · %1$s при 3× · крупнее интерфейс (%2$d пт)</string>
+    <string name="light_preview">Облегчённый предпросмотр камеры</string>
+    <string name="light_preview_detail">До 1280×960 для предпросмотра и видео, если фото идут отдельным потоком. Откройте камеру заново.</string>
 </resources>

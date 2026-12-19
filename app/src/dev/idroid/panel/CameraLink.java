@@ -43,12 +43,22 @@ final class CameraLink implements Closeable {
     static final String ENABLED = "iphone_camera_enabled";
     static final String HAS_WIDE = "camera_has_ultra_wide";
     static final String PREFER_WIDE = "iphone_prefer_ultra_wide";
+    static final String LIGHT_PREVIEW = "iphone_light_preview";
+
+    static boolean lightPreview(Context context) {
+        int quality = context.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE)
+                .getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE);
+        return context.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                .getBoolean(LIGHT_PREVIEW, quality == PhoneDisplay.BALANCED);
+    }
+
     static final int REQUEST = 71;
     // The Settings activity may open after Camera2 has already paused.
     // Keep counters only, never frame contents or camera identifiers.
     private static volatile long previewFrames, photoFrames, replacedFrames;
+    private static volatile String lastSizes = "none";
     static String deliverySummary() {
-        return "preview=" + previewFrames + " still=" + photoFrames + " replaced=" + replacedFrames;
+        return "preview=" + previewFrames + " still=" + photoFrames + " replaced=" + replacedFrames + " sizes=" + lastSizes;
     }
     private final Activity activity;
     private final HandlerThread thread = new HandlerThread("camera-frames", android.os.Process.THREAD_PRIORITY_DISPLAY);
@@ -65,7 +75,7 @@ final class CameraLink implements Closeable {
         boolean asked; // UI thread only, once per guest connection
         // The guest reads the frame sizes once, at the start of its connection: what it was
         // told, as the streams deliver them (before rotation), for every camera opened after.
-        Size sentPreview, sentStill;
+        Size sentPreview, sentStill, fallbackPreview;
         Client(LocalSocket socket, boolean front, boolean wide) {
             this.socket = socket;
             this.front = front;
@@ -319,6 +329,16 @@ final class CameraLink implements Closeable {
                           Math.min(1080, Math.min(w, h)));
     }
 
+    // Reduce YUV traffic only with a separate still stream. Avoid tiny HAL
+    // fallbacks and preserve the original dimensions on reconnect.
+    static Size compactPreview(Size[] sizes, Size preview, Size still) {
+        if (preview.equals(still)) return preview;
+        int w = preview.getWidth(), h = preview.getHeight();
+        Size small = selectSize(sizes, Math.min(1280, Math.max(w, h)), Math.min(960, Math.min(w, h)));
+        if (small == null || Math.min(small.getWidth(), small.getHeight()) < 720) return preview;
+        return small;
+    }
+
     private static boolean constrainedMemory(Context context) {
         ActivityManager am = context.getSystemService(ActivityManager.class);
         if (am == null) return false;
@@ -519,6 +539,14 @@ final class CameraLink implements Closeable {
             Size still = client.sentStill != null ? client.sentStill : stillSize(activity, info, sizes);
             Size preview = client.sentPreview != null ? client.sentPreview : previewSize(activity, sizes);
             if (preview == null) preview = still;
+            client.fallbackPreview = null;
+            if (client.sentPreview == null && lightPreview(activity)) {
+                Size compact = compactPreview(sizes, preview, still);
+                if (!compact.equals(preview)) {
+                    client.fallbackPreview = preview;
+                    preview = compact;
+                }
+            }
             reader = makeReader(client, out, preview, 0);
             if (!still.equals(preview))
                 stillReader = makeReader(client, out, still, 1);
@@ -555,6 +583,7 @@ final class CameraLink implements Closeable {
                         client.sentPreview = new Size(reader.getWidth(), reader.getHeight());
                         client.sentStill = new Size(still.getWidth(), still.getHeight());
                     }
+                    lastSizes = client.sentPreview + "/" + client.sentStill;
                     Log.i("iDroidCamera", "Camera2 " + camera.getId() + " preview " + reader.getWidth() + "x" +
                           reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation
                           + (zoomRatio == null ? "" : " zoom " + zoomRatio));
@@ -583,6 +612,21 @@ final class CameraLink implements Closeable {
         if (stillReader == null || (client.sentStill != null && !client.sentStill.equals(client.sentPreview))) {
             disconnect(client.socket);
             return;
+        }
+        // Retry the original pair first. If only one stream works, the
+        // original preview also supplies photos and recordings.
+        if (client.fallbackPreview != null && client.sentPreview == null) {
+            Size original = client.fallbackPreview;
+            client.fallbackPreview = null;
+            reader.close();
+            try {
+                reader = makeReader(client, client.socket.getOutputStream(), original, 0);
+            } catch (IOException e) {
+                disconnect(client.socket);
+                return;
+            }
+            try { configureSession(client); return; }
+            catch (IllegalArgumentException rejected) { /* try a single stream below */ }
         }
         stillReader.close();
         stillReader = null;

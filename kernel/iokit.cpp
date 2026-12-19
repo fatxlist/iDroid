@@ -1721,6 +1721,10 @@ uint64_t frame_info_asked_glass(const FrameInfo& f, uint64_t requested, uint64_t
   return asked;
 }
 
+// Sample the same swaps at submission, pacing and presentation. Keep the
+// per-second statistics complete without three synchronous log writes per frame.
+constexpr bool trace_swap_detail(uint32_t id) { return id < 16 || id % 16 == 0; }
+
 // The report of swap `swap`: on the glass at `glass_ns` (CLOCK_MONOTONIC), which the screen's
 // compositor took `lead_ns` before (0: not known); a `glass_ns` of 0 is a swap whose time
 // nothing tells.
@@ -1763,7 +1767,7 @@ void frame_info_tell(uint32_t swap, uint64_t glass_ns, uint64_t lead_ns) {
   uint32_t n = 2;
   if (f.mask & kFramePresentation) words[0] |= kFramePresentation, words[n++] = when;
   if ((f.mask & kFrameRequested) && requested) words[0] |= kFrameRequested, words[n++] = requested;
-  if (log_on(Log::kFrames))
+  if (log_on(Log::kFrames) && trace_swap_detail(swap))
     logf("frame info: swap %u on the glass %lld us ago (lead %llu us, measured %llu), asked for %lld us after",
          swap, (long long)(now - when) * 1000000 / (long long)commpage::kFrequency,
          (unsigned long long)(!glass_ns ? 0 : g_glass_lead_us >= 0 ? g_glass_lead_us : f.lead_ns / 1000),
@@ -2170,7 +2174,7 @@ void* show_swaps(void*) {
         std::lock_guard<std::mutex> hold(g_frame_info.lock);
         g_frame_info.pace.returned(swap.id, sent_ns);
       }
-      if (trace_frames)
+      if (trace_frames && trace_swap_detail(swap.id))
         logf("frame pace: swap %u asks for the refresh %lld us after it was given, its picture kept %u refreshes "
              "later; sent %lld us before that refresh's pictures are taken",
              swap.id, (long long)(asked_ns - swap.queued_ns) / 1000, kept,
@@ -4167,7 +4171,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           memcpy(ids, inband.data() + 0x98 + delta, sizeof ids);
           uint64_t stamps[7];
           memcpy(stamps, inband.data(), sizeof stamps);
-          if (log_on(Log::kFrames)) {
+          if (log_on(Log::kFrames) && trace_swap_detail(ids[0])) {
             const long long now = static_cast<long long>(commpage::absolute_time());
             char line[200];
             int n = 0;

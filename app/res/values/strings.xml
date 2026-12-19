@@ -356,4 +356,6 @@
     <string name="running_channel">System running</string>
     <string name="running_title">iOS is running</string>
     <string name="running_text">Kept running in the background, so its notifications and timers go on.</string>
+    <string name="light_preview">Light camera preview</string>
+    <string name="light_preview_detail">Use up to 1280×960 for preview and video when a separate photo stream is available. Reopen the camera to apply.</string>
 </resources>
