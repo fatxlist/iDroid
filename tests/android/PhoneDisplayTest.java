@@ -72,6 +72,13 @@ public final class PhoneDisplayTest {
                 if (side > 2800 && !other.spec().equals(new PhoneDisplay(w, 3).spec()))
                     throw new AssertionError("above 21:9");
             }
+            PhoneDisplay middle = new PhoneDisplay(w, PhoneDisplay.BALANCED, true, 1080, 2424);
+            if (middle.requestedPoints != w || middle.scale != 3 ||
+                    (w > 320 && (middle.width <= w * 2 || middle.width >= w * 3)))
+                throw new AssertionError(middle.spec());
+            if (w == 390 && !middle.spec().equals("960x2154@3")) throw new AssertionError(middle.spec());
+            if (!middle.effective(java.util.Arrays.asList("--phone-display", middle.spec()))
+                    .spec().equals(middle.spec())) throw new AssertionError("balanced override");
             PhoneDisplay fast = new PhoneDisplay(w, 2), full = new PhoneDisplay(w, 3);
             if (fast.height * 3 != full.height * 2 || fast.width * 3 != full.width * 2
                     || full.height % 2 != 0 || full.width % 2 != 0) throw new AssertionError(w);

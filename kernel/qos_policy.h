@@ -262,7 +262,9 @@ inline SchedDecision eval_sched(const ThreadSchedState& st, bool proc_bg_clamp,
     pin_e = false;
   } else if ((st.base_qos >= kQosMaintenance && st.base_qos <= kQosBackground) ||
              st.thread_bg || proc_bg_clamp) {
-    delta = kNiceBackground;
+    // With just two efficiency cores the background workers share all
+    // CPUs with the UI. Lower their weight without restricting affinity.
+    delta = kNiceBackground + (topo.heterogeneous && topo.e_cpus == 2 ? 3 : 0);
     pin_e = can_pin_e(topo);
   } else if (st.base_qos == kQosUtility) {
     delta = kNiceUtility;

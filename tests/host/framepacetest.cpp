@@ -66,6 +66,13 @@ int main() {
     check(!s.pace.later(), "recover after sixteen early replies");
     for (int i = 0; i < 30; ++i) s.frame(true);
     check(s.pace.later() == FramePace::most(period), "overload respects cap");
+    s.beat += 100 * kMs;
+    s.issue();
+    check(s.pace.later() == 1, "short pause keeps depth without spare votes");
+    s.beat += 250 * kMs;
+    s.issue();
+    check(!s.pace.later(), "new gesture starts without a stale refresh");
+    for (int i = 0; i < 3; ++i) s.frame(true);
     s.beat += 150 * period;
     s.issue();
     check(!s.pace.later(), "idle resets depth");

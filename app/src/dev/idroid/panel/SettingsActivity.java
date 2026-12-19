@@ -685,6 +685,8 @@ public final class SettingsActivity extends Activity {
     /** A backing scale and its pixels; at 2× iOS has no status-bar layout, so the clock is not shown. */
     private String qualityLabel(PhoneDisplay mode) {
         if (mode.quality == PhoneDisplay.AUTO) return getString(R.string.phone_quality_auto);
+        if (mode.quality == PhoneDisplay.BALANCED)
+            return getString(R.string.phone_quality_balanced, mode.mode(), mode.points);
         String label = mode.scale + "× · " + mode.mode();
         return mode.scale == 2 ? label + " · " + getString(R.string.phone_quality_no_clock) : label;
     }
@@ -696,18 +698,23 @@ public final class SettingsActivity extends Activity {
     }
 
     private void chooseDisplay(android.content.SharedPreferences prefs, PhoneDisplay current, boolean zoom) {
-        int[] choices = zoom ? PhoneDisplay.WIDTHS : new int[]{2, 3, PhoneDisplay.AUTO};
+        int[] choices = zoom ? PhoneDisplay.WIDTHS
+                : current.requestedPoints > PhoneDisplay.WIDTHS[0]
+                ? new int[]{2, PhoneDisplay.BALANCED, 3, PhoneDisplay.AUTO}
+                : new int[]{2, 3, PhoneDisplay.AUTO};
         String[] labels = new String[choices.length];
         int checked = 0;
         for (int i = 0; i < choices.length; i++) {
             int n = choices[i];
             if (n == (zoom ? current.points : current.quality)) checked = i;
             labels[i] = zoom ? pointLabel(n)
-                    : qualityLabel(Device.phoneDisplay(this, current.points, n));
+                    : qualityLabel(Device.phoneDisplay(this, current.requestedPoints, n));
         }
         ui.choose(getString(zoom ? R.string.phone_zoom : R.string.phone_quality), labels, checked, which -> {
-            prefs.edit().putInt(PhoneDisplay.WIDTH, zoom ? choices[which] : current.points)
-                    .putInt(PhoneDisplay.SCALE, zoom ? current.quality : choices[which])
+            prefs.edit().putInt(PhoneDisplay.WIDTH, zoom ? choices[which] : current.requestedPoints)
+                    .putInt(PhoneDisplay.SCALE, zoom
+                            ? (current.quality == PhoneDisplay.BALANCED ? 3 : current.quality)
+                            : choices[which])
                     .putBoolean(PhoneDisplay.WIDTH_CONFIRMED, true).apply();
             hint = getString(R.string.phone_next_boot);
             render();

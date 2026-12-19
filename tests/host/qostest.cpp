@@ -143,7 +143,11 @@ int main() {
   // 4. 2-E-core SoC (6P+2E) and homogeneous never hard-pin BG
   {
     const auto d_2e = qos::eval_sched({2, 0, true, false}, true, topo_6p2e, 0, -20);
-    check(d_2e.nice == 6 && !d_2e.pin_e, "6P+2E keeps BG at nice +6 without E-pinning");
+    check(d_2e.nice == 9 && !d_2e.pin_e, "6P+2E lowers BG weight without pinning");
+    const auto lifted = qos::eval_sched({2, 6, true, false}, true, topo_6p2e, 0, -20);
+    check(lifted.nice == -4 && !lifted.pin_e, "interactive override lifts shared-core penalty");
+    check(qos::eval_sched({2, 0, false, false}, false, topo_6p2e, 15, -20).nice == 19,
+          "shared-core background nice still clamped");
 
     const auto d_hom = qos::eval_sched({2, 0, true, false}, true, topo_hom, 0, -20);
     check(d_hom.nice == 6 && !d_hom.pin_e, "homogeneous keeps BG at nice +6 without E-pinning");

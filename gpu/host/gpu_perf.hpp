@@ -353,7 +353,9 @@ class GpuPerf {
     return false;
   }
 
-  static constexpr int kCompileNice = 4;
+  // Draws can wait on first-use compiles. Keep them ahead of background
+  // maintenance but below normal UI work, with no CPU pinning.
+  static constexpr int kCompileNice = 2;
 
   // Whether `comm` is a thread whose work is a frame's: listed by name, because Linux truncates a
   // thread's comm to 15 bytes, and the background compile pool shares the window thread's prefix.
@@ -363,7 +365,7 @@ class GpuPerf {
            kind == FrameHint::ThreadKind::kVgpu || comm.compare(0, 11, "gpu-client-") == 0;
   }
 
-  // Whether `comm` is a background shader compile pool thread: lowered to nice +4 without P-core
+  // Whether `comm` is a background shader compile pool thread: lowered to nice +2 without P-core
   // pinning so shader compiles yield CPU and prime cores to frame and compositor threads.
   // Match only the post-rename `rvg-compile-` prefix; `reims-vgpu.grap` is shared by frame
   // workers (control, ring, queue, lane, surface) before their `rvg-*` rename and stays untouched.

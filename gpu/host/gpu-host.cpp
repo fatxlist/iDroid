@@ -934,7 +934,9 @@ class Host {
   static constexpr uint32_t kDeferredAnswers = 256;
   static constexpr uint32_t kDeferredPerContext = 64;
   using DeferredAnswers = RgfxDeferredAnswers<kDeferredAnswers, kDeferredPerContext, kLifecycleReplyMax>;
-  using SharedPipelines = RgfxSharedPipelines<256, 8>;
+  // More sets reduce eviction between apps without a longer per-key scan.
+  // The host allocates this table on the heap. The wire format is unchanged.
+  using SharedPipelines = RgfxSharedPipelines<1024, 8>;
 
   struct Waiter {
     Waiter(uint32_t type, uint32_t sent_type, bool seed = false, uint32_t seed_order = 0)
@@ -1382,7 +1384,7 @@ class Host {
       std::lock_guard<std::mutex> hold(lock_);
       kept = shared_pipelines_->size();
     }
-    VERBOSE("pipeline answers: %u from earlier runs, %u kept", handed, kept);
+    fprintf(stderr, "gpu-host: pipeline answers: %u from earlier runs, %u kept\n", handed, kept);
   }
 
   // Posts `count` whole messages lying back to back at `messages`, each header's type and size

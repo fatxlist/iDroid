@@ -16,6 +16,9 @@ class FramePace {
   // Do not queue two or three extra refreshes after a burst of late
   // pictures. At 120 Hz those delays alone cost 16.7 or 25 ms.
   static constexpr uint32_t kDeepest = 1;
+  // After a pause, start the next interaction at minimum latency. A
+  // refresh-count timeout kept an old depth for up to two seconds at 60 Hz.
+  static constexpr uint64_t kIdleNs = 250000000;
 
   static uint32_t most(uint64_t period) {
     if (!period) return 0;
@@ -27,7 +30,7 @@ class FramePace {
   // later, after a phase change, or after a different queue depth was chosen.
   uint64_t not_before(uint32_t swap, uint64_t asked, uint64_t given, uint64_t lead, uint64_t period) {
     if (!period || !asked || !lead) return 0;
-    if (period != period_ || given < given_ || given - given_ >= 120 * period) {
+    if (period != period_ || given < given_ || given - given_ >= kIdleNs) {
       *this = {};
       period_ = period;
     } else if (given - given_ >= 4 * period) {

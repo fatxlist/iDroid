@@ -51,3 +51,5 @@ bundle-preserve-OpenGL-ES-clip-and-window-depth-on-i.patch
 reims-vgpu-c-use-jemalloc-on-Android.patch
 Scale-compile-pool-up-to-six-threads-on-8-core-hosts.patch
 graphics-lend-spare-compile-slots-to-sustained-scano.patch
+Vulkan-compare-unmodified-guest-pages-directly-with-.patch
+Graphics-reuse-sorted-pipeline-keys-across-startup-p.patch

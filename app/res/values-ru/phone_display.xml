@@ -1,0 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="phone_quality_balanced">Сбалансированное · %1$s при 3× · крупнее интерфейс (%2$d пт)</string>
+</resources>

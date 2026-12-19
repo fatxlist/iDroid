@@ -9,10 +9,10 @@ final class PhoneDisplay {
     // SpringBoard knows the D27 status bar at 390 pt. The panel scales the
     // tall frame to the Pixel screen. Keep 360 pt selectable for 1:1 rendering.
     static final int DEFAULT_WIDTH = 390, DEFAULT_SCALE = 3;
-    static final int AUTO = -1;
+    static final int AUTO = -1, BALANCED = -2;
     static final int[] WIDTHS = {320, 346, 360, 390, 406, 460, 520};
     private final int shortSide, longSide;
-    final int points, quality, scale, width, height;
+    final int requestedPoints, points, quality, scale, width, height;
 
     // Previous builds saved 360 at 3x before the D27 layout became the
     // default. An explicit selection in the new picker always wins.
@@ -33,9 +33,19 @@ final class PhoneDisplay {
         this.longSide = longSide;
         int valid = 390;
         for (int w : WIDTHS) if (w == requested) valid = w;
-        points = valid;
-        this.quality = quality == AUTO || quality == 2 ? quality : 3;
-        scale = this.quality == AUTO ? (saving ? 2 : 3) : this.quality;
+        requestedPoints = valid;
+        // MobileGestalt accepts integral scales only. Pick the supported
+        // width nearest 2.5 pixels per requested point at 3x, keeping the
+        // original size for a return to manual or automatic quality.
+        boolean balanced = quality == BALANCED && valid > WIDTHS[0];
+        int draw = valid;
+        if (balanced) {
+            for (int w : WIDTHS)
+                if (Math.abs(6 * w - 5 * valid) < Math.abs(6 * draw - 5 * valid)) draw = w;
+        }
+        points = draw;
+        this.quality = balanced ? BALANCED : quality == AUTO || quality == 2 ? quality : 3;
+        scale = this.quality == 2 || (this.quality == AUTO && saving) ? 2 : 3;
         width = points * scale;
         // Round in points first so both backing scales have the same layout and even pixels.
         // Extend the iPhone layout on tall phones, up to 21:9. Keep the stock
