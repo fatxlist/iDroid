@@ -126,6 +126,10 @@ public class TransportReplay {
         LinkProperties p=link("7","192.0.2.1","192.0.2.53"); cm.links.put(a,p);
         NetworkCapabilities wifi=new NetworkCapabilities(1<<1); cm.caps.put(a,wifi);
         NetworkLink.start(c,home.toFile()); expect(0x0727);
+        LinkProperties delivered=link("11","192.0.2.2","192.0.2.54");
+        cm.primary.onLinkPropertiesChanged(a,delivered); expect(0x0b27);
+        cm.primary.onCapabilitiesChanged(a,wifi); expect(0x0b27);
+        cm.primary.onLinkPropertiesChanged(a,p); expect(0x0727);
         java.util.List<RouteInfo> original=p.routes;
         p.routes=Collections.emptyList(); cm.primary.onLinkPropertiesChanged(a,p); expect(0x0726);
         wifi.validated=true; cm.primary.onCapabilitiesChanged(a,wifi); expect(0x0727);
@@ -172,6 +176,7 @@ public class TransportReplay {
         Network next=new Network(); cm.active=next;
         cm.links.put(next,link("9","192.0.2.1","192.0.2.53")); cm.caps.put(next,wifi);
         cm.primary.onAvailable(next); expect(0x0927);
+        cm.primary.onLinkPropertiesChanged(a,p); expect(0x0927);
         cm.caps.put(a,cell); cm.primary.onCapabilitiesChanged(a,cell); expect(0x0927);
         Network denied=new Network(); cm.active=denied;
         cm.links.put(denied,link("10","192.0.2.1","192.0.2.53"));

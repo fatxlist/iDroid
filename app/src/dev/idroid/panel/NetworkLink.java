@@ -46,6 +46,9 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
     private RandomAccessFile lockRaf;
     private FileLock publisherLock;
     private Network defaultNetwork;
+    // During a callback ConnectivityManager can still return the previous routes
+    // and DNS servers. Keep the delivered snapshot until handover or loss.
+    private LinkProperties defaultProperties;
     private final LinkedHashSet<Network> vpnNetworks = new LinkedHashSet<>();
     private final HashMap<Network, NetworkCapabilities> capabilities = new HashMap<>();
 
@@ -155,7 +158,10 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
     @Override public void onAvailable(Network network) {
         synchronized (NetworkLink.class) {
             if (current != this) return;
-            if (!network.equals(defaultNetwork)) capabilities.remove(network);
+            if (!network.equals(defaultNetwork)) {
+                capabilities.remove(network);
+                defaultProperties = null;
+            }
             defaultNetwork = network;
             refreshAll();
         }
@@ -163,8 +169,8 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
 
     @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
         synchronized (NetworkLink.class) {
-            if (current != this) return;
-            defaultNetwork = network;
+            if (current != this || !network.equals(defaultNetwork)) return;
+            defaultProperties = properties;
             refreshAll();
         }
     }
@@ -180,7 +186,10 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
     @Override public void onLost(Network network) {
         synchronized (NetworkLink.class) {
             if (current != this) return;
-            if (network.equals(defaultNetwork)) defaultNetwork = null;
+            if (network.equals(defaultNetwork)) {
+                defaultNetwork = null;
+                defaultProperties = null;
+            }
             capabilities.remove(network);
             refreshAll();
         }
@@ -229,7 +238,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         for (Network vpn : vpnNetworks) {
             if (vpn == null || seen.contains(vpn)) continue;
             try {
-                LinkProperties lp = cm.getLinkProperties(vpn);
+                LinkProperties lp = propertiesFor(vpn);
                 if (hasFullV4Default(lp)) {
                     seen.add(vpn);
                     out.add(snapshot(vpn, lp));
@@ -243,7 +252,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         }
         if (def != null && !seen.contains(def)) {
             try {
-                LinkProperties lp = cm.getLinkProperties(def);
+                LinkProperties lp = propertiesFor(def);
                 if (lp != null) {
                     seen.add(def);
                     out.add(snapshot(def, lp));
@@ -263,6 +272,11 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             this.properties = properties;
             this.flags = flags;
         }
+    }
+
+    private LinkProperties propertiesFor(Network network) {
+        return network.equals(defaultNetwork) && defaultProperties != null
+                ? defaultProperties : cm.getLinkProperties(network);
     }
 
     private LinkSnapshot snapshot(Network network, LinkProperties properties) {

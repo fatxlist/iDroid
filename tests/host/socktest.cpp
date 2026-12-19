@@ -813,6 +813,24 @@ int main() {
     }
     close(static_cast<int>(fd));
 
+    auto mp = call(B_socket, {39, SOCK_STREAM, 0});
+    check("AF_MULTIPATH accepts streams only", !mp.err && call(B_socket, {39, SOCK_DGRAM, 0}).err);
+    if (!mp.err) {
+      fd = mp.v0;
+      *P<int>(6300) = 1;
+      check("multipath service type", !call(B_setsockopt, {fd, IPPROTO_TCP, 0x213, G(6300), 4}).err);
+      auto link = dial();
+      check("multipath connectx carries first write", !link.err && *P<size_t>(6200) == 5);
+      if (!link.err) {
+        int peer = accept(listener, nullptr, nullptr);
+        *P<uint32_t>(kLen) = 16;
+        auto name = call(B_getpeername, {fd, G(kPeer), G(kLen)});
+        check("multipath returns an IPv4 peer", peer >= 0 && !name.err && *P<uint32_t>(kLen) == 16 &&
+              !memcmp(gmem + kPeer, gmem + kAddr, 8));
+        if (peer >= 0) close(peer);
+      }
+      close(static_cast<int>(fd));
+    }
     fd = call(B_socket, {2, SOCK_DGRAM, 0}).v0;
     // 127.0.0.1 is rewritten to a private Unix socket before connect.
     darwin_in(kAddr, htons(443), htonl(0x7f000002u));

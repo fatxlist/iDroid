@@ -81,6 +81,10 @@ uint32_t gateway_to(uint32_t dest, uint32_t src, bool& routed) {
   return 0;
 }
 
+// TEST-NET prefixes can be excluded by VPN policy. Ask for the route
+// to ordinary public unicast space without sending data or binding a network.
+constexpr uint32_t kRouteDestination = 0x5db8d822;  // 93.184.216.34
+
 // The same effective route as Network.framework's NECP path, including CLAT
 // and VPNs. The UDP connect sends no packet.
 uint32_t ipv4_source(uint32_t destination) {
@@ -88,7 +92,7 @@ uint32_t ipv4_source(uint32_t destination) {
   if (fd < 0) return 0;
   sockaddr_in dest{}, src{};
   dest.sin_family = AF_INET;
-  dest.sin_port = htons(80);
+  dest.sin_port = htons(443);
   dest.sin_addr.s_addr = destination;
   socklen_t len = sizeof src;
   bool ok = !connect(fd, reinterpret_cast<sockaddr*>(&dest), sizeof dest) &&
@@ -108,7 +112,7 @@ NetIfInfo net_if_info() {
     return {route.addr, route.mask, (route.flags & 1) ? route.gateway : 0u, true};
   }
   NetIfInfo info{route.addr};
-  const uint32_t dest = htonl(0xc0000201);
+  const uint32_t dest = htonl(kRouteDestination);
 
   // A stacked CLAT link can supply IPv4 while LinkProperties lists only
   // the parent IPv6 link. Match the actual source on Linux in that case
@@ -404,7 +408,7 @@ Sys net_if_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
 
 }  // namespace
 
-uint32_t net_ipv4_source() { return ipv4_source(htonl(0xc0000201)); }
+uint32_t net_ipv4_source() { return ipv4_source(htonl(kRouteDestination)); }
 
 Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {
   if (n == 6 && name[1] == 17 && name[2] == 0) {  // PF_ROUTE
@@ -454,6 +458,21 @@ Sys interface_list(uint64_t arg) {
 }
 
 bool net_loopback(const sockaddr_storage& addr);
+bool net_multipath(int fd);
+
+// An AF_MULTIPATH socket's dual-stack host socket names an IPv4 peer in IPv6: as IPv4 again.
+static void unmap_ipv4(sockaddr_storage& sa, socklen_t& len) {
+  if (sa.ss_family != AF_INET6) return;
+  sockaddr_in6 in6 = reinterpret_cast<const sockaddr_in6&>(sa);
+  if (!IN6_IS_ADDR_V4MAPPED(&in6.sin6_addr)) return;
+  sockaddr_in in{};
+  in.sin_family = AF_INET;
+  in.sin_port = in6.sin6_port;
+  memcpy(&in.sin_addr, &in6.sin6_addr.s6_addr[12], 4);
+  sa = {};
+  memcpy(&sa, &in, sizeof in);
+  len = sizeof in;
+}
 
 // SIOCGCONNINFO64 (XNU bsd/sys/socket_private.h, so_cinforeq64). Only
 // describe established Internet peers. Linux exposes a pending error through
@@ -479,6 +498,10 @@ Sys connection_info(int fd, uint64_t arg) {
   pollfd pending{fd, 0, 0};
   if (poll(&pending, 1, 0) < 0) return Sys::fail(d::err(errno));
   if (pending.revents & POLLERR) return Sys::fail(d::ENOTSUP_);
+  if (net_multipath(fd)) {
+    unmap_ipv4(src, slen);
+    unmap_ipv4(dst, dlen);
+  }
   req.flags = 0x2 | 0x80;  // CIF_CONNECTED | CIF_PREFERRED
   req.index = net_loopback(dst) ? 1 : 4;
   req.error = 0;

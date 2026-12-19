@@ -37,7 +37,7 @@ final class NetworkCheck {
 
     private NetworkCheck(Device device) { this.device = device; }
 
-    private static String androidNetwork(Context c) {
+    static String androidNetwork(Context c) {
         try {
             ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
             if (cm == null) return c.getString(R.string.net_unknown);
