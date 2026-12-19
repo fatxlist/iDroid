@@ -85,7 +85,7 @@ inline void qos_nice_sync_process_clamp(bool bg_clamp) {
   qos_nice_sync_process_clamp_active(bg_clamp);
 }
 // Record/reset the main thread's port and scheduling state on exec or fork.
-void qos_nice_on_exec(uint32_t thread_port);
+void qos_nice_on_exec(uint32_t thread_port, const char* path);
 void qos_nice_register_port(uint32_t thread_port);
 
 // Darwin bsdthread_ctl QoS and override handlers (kernel/bsd.cpp).

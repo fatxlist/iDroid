@@ -751,7 +751,7 @@ public final class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 36) registerDisplayListenerApi36();
             else displayManager.registerDisplayListener(displayListener, volumeHandler);
         }
-        thermalPacing = new java.io.File(getFilesDir(), "thermal-pacing").isFile();
+        thermalPacing = !new java.io.File(getFilesDir(), "no-thermal-pacing").isFile();
         if (Build.VERSION.SDK_INT >= 29) registerThermalListener();
         if (orientationLock != null) orientationLock.start();
         android.view.Display startDisplay = currentDisplay();

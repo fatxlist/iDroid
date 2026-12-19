@@ -85,7 +85,7 @@ final class CameraLink implements Closeable {
     private volatile boolean lost;
     private Client activeClient;
     /** Camera handler only. Counts the opens and releases: a callback of an earlier one is stale. */
-    private int generation;
+    private volatile int generation;
     /** Timed retries, and hardware errors, since the last frame or resume. */
     private volatile int retries, errors;
     private static final int LIMIT = 5;
@@ -157,6 +157,15 @@ final class CameraLink implements Closeable {
             }
             if (mode != 5 && mode != 6 && mode != 7) return;
             socket.setSoTimeout(0);
+            // Shutter commands can be idle indefinitely. Bound only stalled writes
+            // so one unresponsive guest cannot monopolize the shared sender.
+            try {
+                android.system.Os.setsockoptTimeval(socket.getFileDescriptor(),
+                        android.system.OsConstants.SOL_SOCKET, android.system.OsConstants.SO_SNDTIMEO,
+                        android.system.StructTimeval.fromMillis(3000));
+            } catch (android.system.ErrnoException e) {
+                Log.w("iDroidCamera", "Cannot set frame send timeout", e);
+            }
             client = new Client(socket, mode == 7, mode == 6);
             Client previous;
             synchronized (this) {
@@ -581,6 +590,7 @@ final class CameraLink implements Closeable {
     }
 
     private ImageReader makeReader(Client client, OutputStream out, Size size, int tag) {
+        final int opened = generation;
         int width = size.getWidth(), height = size.getHeight(), rotation = copyRotation;
         int payload = 1 + Long.BYTES;
         byte[] frame = new byte[payload + width * height * 3 / 2];
@@ -595,8 +605,12 @@ final class CameraLink implements Closeable {
             private Image pending;
             private boolean shotAtAcquisition;
 
+            private boolean active() {
+                return !closed && !paused && current == client && opened == generation;
+            }
+
             @Override public void onImageAvailable(ImageReader source) {
-                if (current != client || (source != reader && source != stillReader)) return;
+                if (!active() || (source != reader && source != stillReader)) return;
                 if (sending && tag == 1) return;
                 Image next = tag == 1 ? source.acquireNextImage() : source.acquireLatestImage();
                 if (next == null) return;
@@ -635,19 +649,23 @@ final class CameraLink implements Closeable {
                 }
                 sending = true;
                 sender.post(() -> {
+                    boolean delivered = false;
                     try {
-                        out.write(frame);
-                        if (frame[0] == 0) previewFrames++;
-                        else photoFrames++;
-                    }
-                    catch (IOException e) { disconnect(client.socket); }
+                        if (active()) {
+                            out.write(frame);
+                            delivered = true;
+                            if (frame[0] == 0) previewFrames++;
+                            else photoFrames++;
+                        }
+                    } catch (IOException e) { disconnect(client.socket); }
+                    final boolean sent = delivered;
                     handler.post(() -> {
                         sending = false;
-                        if (tag == 1) onImageAvailable(source);
+                        if (tag == 1 && sent) onImageAvailable(source);
                         else if (pending != null) {
                             Image latest = pending;
                             pending = null;
-                            if (current == client && source == reader) send(source, latest);
+                            if (sent && active() && source == reader) send(source, latest);
                             else latest.close();
                         }
                     });
@@ -665,7 +683,7 @@ final class CameraLink implements Closeable {
             session.capture(shot, new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req,
                                                       CaptureFailure failure) {
-                    if (!paused && !lost) disconnect(client.socket);
+                    if (s == session && current == client && !paused && !lost) disconnect(client.socket);
                 }
             }, handler);
         } catch (CameraAccessException | IllegalStateException e) { lose(); }
@@ -691,7 +709,12 @@ final class CameraLink implements Closeable {
     private void releaseCamera() {
         generation++;
         activeClient = null;
-        if (session != null) { session.close(); session = null; }
+        if (session != null) {
+            try { session.stopRepeating(); }
+            catch (CameraAccessException | IllegalStateException ignored) { /* already disconnected */ }
+            session.close();
+            session = null;
+        }
         if (camera != null) { camera.close(); camera = null; }
         if (reader != null) { reader.close(); reader = null; }
         if (stillReader != null) { stillReader.close(); stillReader = null; }

@@ -144,13 +144,13 @@ separately.
 
 ### Thermal pacing
 
-Create the marker with `adb shell run-as dev.idroid.panel touch files/thermal-pacing`
-and restart the activity. At Android SEVERE or above the guest refresh
-request is capped at 60 Hz. MODERATE retains the previous decision and
-LIGHT or below releases the cap. A lower system rate still wins.
-Remove the marker with `adb shell run-as dev.idroid.panel rm -f files/thermal-pacing`
-and restart the activity to restore normal pacing. Compare sustained frame
-gaps at the same starting temperature.
+Guest pacing is enabled by default. At Android SEVERE or above the guest
+refresh request is capped at 60 Hz. MODERATE retains the previous decision
+and LIGHT or below releases the cap. A lower system rate still wins.
+For comparison, create `files/no-thermal-pacing` with
+`adb shell run-as dev.idroid.panel touch files/no-thermal-pacing` and restart
+the activity. Remove that file and restart to restore the default. Android
+thermal protection remains active in either case.
 
 ### Native builds
 

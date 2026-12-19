@@ -583,7 +583,7 @@ void exec_image(const char* path_in, const char* invoked_path, const char* const
   th->suspend_count = 0;
   th->stopped = 0;
   guest_signals_on_exec(th);
-  threads::qos_nice_on_exec(th->thread_port);
+  threads::qos_nice_on_exec(th->thread_port, resolved);
   // The port's stable key from the start: thread_terminate finds a thread by it.
   th->thread_port_key = ipc::kobject_key(th->thread_port, mig::Kobj::kThread);
 

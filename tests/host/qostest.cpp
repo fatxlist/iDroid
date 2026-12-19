@@ -140,6 +140,24 @@ int main() {
     check(rt.nice == -8 && !rt.pin_e, "rt_policy -> nice -8 and unpinned even under BG clamp");
   }
 
+  {
+    auto shell = qos::workload_for("/System/Library/CoreServices/SpringBoard.app/SpringBoard");
+    auto photos = qos::workload_for("/usr/libexec/assetsd");
+    auto nice = [&](qos::ThreadSchedState st, bool bg = false) {
+      return qos::eval_sched(st, bg, topo_6p2e, 0, -20).nice;
+    };
+    check(nice({0, 0, false, false, shell, true}) == -4, "shell main thread");
+    check(nice({4, 0, false, false, shell, false}) == 0, "shell worker unchanged");
+    check(nice({4, 0, false, false, shell, true}, true) == 9, "background clamp wins");
+    check(nice({2, 0, false, false, photos, false}) == 11, "background photo worker");
+    check(nice({4, 0, false, false, photos, true}) == 0, "photo main thread unchanged");
+    check(nice({4, 0, false, false, photos, false}) == 2, "default photo worker");
+    check(nice({2, 5, false, false, photos, false}) == 0, "photo user request");
+    check(nice({2, 0, false, true, photos, false}) == -8, "realtime override wins");
+    check(qos::workload_for("/Applications/Other.app/assetsd") == qos::Workload::General,
+          "unrelated app unchanged");
+  }
+
   // 4. 2-E-core SoC (6P+2E) and homogeneous never hard-pin BG
   {
     const auto d_2e = qos::eval_sched({2, 0, true, false}, true, topo_6p2e, 0, -20);

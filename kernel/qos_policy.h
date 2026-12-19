@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <string_view>
 
 #include "commpage.h"
 #include "cpu_topo.h"
@@ -219,11 +220,24 @@ struct ExplicitOverrideTable {
   }
 };
 
+enum class Workload : uint8_t { General, Shell, PhotoLibrary };
+
+inline Workload workload_for(std::string_view path) {
+  if (path == "/System/Library/CoreServices/SpringBoard.app/SpringBoard")
+    return Workload::Shell;
+  if (path.ends_with("/assetsd") && (path.starts_with("/System/Library/") ||
+                                      path.starts_with("/usr/libexec/")))
+    return Workload::PhotoLibrary;
+  return Workload::General;
+}
+
 struct ThreadSchedState {
   uint8_t base_qos = 0;      // 0 unspecified, 1 maint .. 6 user_interactive
   uint8_t override_qos = 0;  // 0 none, 1..6 active QoS override
   bool thread_bg = false;    // PRIO_DARWIN_THREAD / THREAD_BACKGROUND_POLICY
   bool rt_policy = false;    // THREAD_TIME_CONSTRAINT_POLICY
+  Workload workload = Workload::General;
+  bool main_thread = false;
 };
 
 struct SchedDecision {
@@ -272,6 +286,18 @@ inline SchedDecision eval_sched(const ThreadSchedState& st, bool proc_bg_clamp,
   } else if (st.base_qos >= kQosUserInteractive) {
     delta = kNiceInteractive;
     pin_e = false;
+  }
+
+  // Host scheduling only. Leave explicit priority boosts, background
+  // clamps on the UI and the QoS reported to the guest intact.
+  if (!st.rt_policy && st.override_qos < kQosUtility) {
+    if (st.workload == Workload::Shell && st.main_thread && delta == 0 &&
+        st.base_qos <= kQosDefault)
+      delta = kNiceInteractive;
+    if (st.workload == Workload::PhotoLibrary && !st.main_thread) {
+      if (delta >= kNiceBackground) delta += 2;
+      else if (delta == 0 && st.base_qos <= kQosDefault) delta = kNiceUtility;
+    }
   }
 
   const int floor_nice = base_nice < min_nice ? base_nice : min_nice;

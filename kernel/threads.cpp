@@ -78,6 +78,8 @@ ThreadSlot g_thread_slots[kMaxThreadSlots];
 std::atomic<int> g_thread_slots_hi{0};  // high-water mark of allocated slot indices
 Lock g_thread_slots_lock;
 std::atomic<uint64_t> g_exec_epoch{0};
+std::atomic<qos_policy::Workload> g_workload{qos_policy::Workload::General};
+std::atomic<int32_t> g_exec_tid{0};
 thread_local ThreadSlot* t_slot = nullptr;
 thread_local uint64_t t_slot_gen = 0;
 
@@ -189,6 +191,10 @@ void apply_slot_locked(ThreadSlot* slot) {
   st.base_qos = slot->base_qos.load(std::memory_order_acquire);
   st.override_qos = ov1 > ov2 ? ov1 : ov2;
   st.thread_bg = slot->thread_bg.load(std::memory_order_acquire) != 0;
+  if (slot->exec_epoch.load(std::memory_order_relaxed) == g_exec_epoch.load(std::memory_order_acquire)) {
+    st.workload = g_workload.load(std::memory_order_relaxed);
+    st.main_thread = tid == g_exec_tid.load(std::memory_order_relaxed);
+  }
   st.rt_policy = slot->rt_policy.load(std::memory_order_acquire) != 0;
 
   const cpu_topo::Info& topo = cpu_topo::info();
@@ -358,7 +364,7 @@ void qos_nice_sync_process_clamp_slow() {
 
 void qos_nice_register_port(uint32_t thread_port) { (void)ensure_self_slot(thread_port); }
 
-void qos_nice_on_exec(uint32_t thread_port) {
+void qos_nice_on_exec(uint32_t thread_port, const char* path) {
   // Advance image epoch before clearing stale ports so surviving pre-exec host threads
   // (from execve / POSIX_SPAWN_SETEXEC) can neither match peer lookups nor re-publish
   // their old Mach port names while keeping their own ThreadSlot ownership intact.
@@ -381,6 +387,8 @@ void qos_nice_on_exec(uint32_t thread_port) {
   Hold ah(s->apply_lock);
   const int32_t tid = static_cast<int32_t>(syscall(SYS_gettid));
   reset_slot_fields(*s);
+  g_workload.store(qos_policy::workload_for(path), std::memory_order_relaxed);
+  g_exec_tid.store(tid, std::memory_order_relaxed);
   s->exec_epoch.store(epoch, std::memory_order_release);
   s->host_tid.store(tid, std::memory_order_relaxed);
   s->port.store(thread_port, std::memory_order_release);
@@ -1083,6 +1091,8 @@ int worker_count() {
 }
 
 void reset_after_fork() {
+  g_workload.store(qos_policy::Workload::General, std::memory_order_relaxed);
+  g_exec_tid.store(0, std::memory_order_relaxed);
   t_worker = nullptr;
   t_slot = nullptr;
   t_slot_gen = 0;
