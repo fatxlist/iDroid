@@ -80,3 +80,5 @@ Runtime-recycle-recorded-primary-buffers-before-seco.patch
 Runtime-keep-linear-attachment-backing-within-its-ro.patch
 Runtime-keep-queued-index-releases-ahead-of-views.patch
 Runtime-bound-mobile-submission-bursts-to-eight-buff.patch
+Runtime-use-timeline-completion-for-Android-queue-su.patch
+Pipeline-cache-vertex-push_end-in-StageEntries-for-r.patch
