@@ -132,3 +132,29 @@ func TestApplyLocaleUndecodableKept(t *testing.T) {
 		t.Errorf("file changed: %q", raw)
 	}
 }
+
+func TestIslandPreference(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "private/var/Managed Preferences/mobile/com.apple.springboard.plist")
+	if err := mergePlist(path, map[string]any{"SBDontLockEver": true, "SBDisallowGlassTime": true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []bool{true, true, false} {
+		if err := islandPreference(root, on); err != nil {
+			t.Fatal(err)
+		}
+		d := readDict(t, path)
+		if d["SBAlwaysRenderSystemApertureFillOnGPU"] != on || d["SBDontLockEver"] != true || d["SBDisallowGlassTime"] != true {
+			t.Fatal(d)
+		}
+	}
+	if err := os.WriteFile(path, []byte("unknown"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if islandPreference(root, true) == nil {
+		t.Fatal("invalid policy accepted")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "unknown" {
+		t.Fatal("invalid policy overwritten")
+	}
+}

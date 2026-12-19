@@ -13,7 +13,9 @@ namespace idroid {
 class FramePace {
  public:
   static constexpr uint64_t kWayNs = 2 * (1000000000ull / 60);
-  static constexpr uint32_t kDeepest = 7;
+  // Do not queue two or three extra refreshes after a burst of late
+  // pictures. At 120 Hz those delays alone cost 16.7 or 25 ms.
+  static constexpr uint32_t kDeepest = 1;
 
   static uint32_t most(uint64_t period) {
     if (!period) return 0;

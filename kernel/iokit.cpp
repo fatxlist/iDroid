@@ -1103,6 +1103,8 @@ void load() {
     };
     if (!native_island) set_prop(product->props, "island-notch-location", u32(1));
     set_prop(product->props, "artwork-device-subtype", u32(model->subtype));
+    if (g_dynamic_island && std::string_view(g_exe_path).ends_with("/SpringBoard"))
+      logf("island: %dx%d pt, scale %u, subtype %u", w, h, scale, model->subtype);
     // The radius in pixels, then the scale it is at.
     Value corner = u32(model->corner * scale);
     corner.s += u32(scale).s;

@@ -44,9 +44,22 @@ enum Experiment {
         }
     }
 
+    // One-time recovery for the old unbatched early-copy configuration.
+    // Keep individual experiments selectable after the upgrade.
+    static void recoverDisplay(File home) {
+        File stamp = new File(home, "display-sync-v2");
+        if (stamp.exists()) return;
+        if (EARLY.enabled(home) && NOBATCH.enabled(home)) {
+            if (!EARLY.set(home, false) || !NOBATCH.set(home, false) || !TRACE.set(home, false)) return;
+        }
+        try {
+            stamp.createNewFile();
+        } catch (IOException ignored) { }
+    }
+
     static void gpu(File home, List<String> flags) {
         if (DIRECT.enabled(home)) Collections.addAll(flags, "--env", "IDROID_DISPLAY_DIRECT=1");
-        if (EARLY.enabled(home)) Collections.addAll(flags, "--env", "IDROID_PRESENT_AT_COMMIT=1");
+        if (EARLY.enabled(home) && !NOBATCH.enabled(home)) Collections.addAll(flags, "--env", "IDROID_PRESENT_AT_COMMIT=1");
         if (NOBATCH.enabled(home)) flags.add("--no-batch");
         if (COPY.enabled(home)) Collections.addAll(flags, "--surface-ram", "0");
         if (TRACE.enabled(home)) flags.add("-v");

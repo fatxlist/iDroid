@@ -27,13 +27,14 @@ final class Locales {
 
     private Locales() { }
 
-    static void apply(Context c, File root) {
+    static void apply(Context c, File root, boolean islandFill) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return;
         Context host = host(c);
         List<String> cmd = new ArrayList<>();
         cmd.add(fwprep.getPath());
         cmd.add("locale");
+        cmd.add("-island-fill=" + islandFill);
         cmd.add("-root");
         cmd.add(root.getPath());
         // The guest language when one is set in Settings, else Android's languages (the app's

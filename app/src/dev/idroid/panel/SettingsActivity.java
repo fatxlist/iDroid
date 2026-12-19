@@ -145,6 +145,7 @@ public final class SettingsActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
 
+        Experiment.recoverDisplay(Kernel.home(this));
         if (saved != null) {
             page = Page.valueOf(saved.getString("page", Page.MAIN.name()));
             textAsset = saved.getString("text");
@@ -817,6 +818,16 @@ public final class SettingsActivity extends Activity {
         for (Experiment option : Experiment.values()) {
             ui.switchRow(g, getString(option.title), getString(option.detail), option.enabled(home),
                     (button, checked) -> {
+                        if (checked && (option == Experiment.EARLY || option == Experiment.NOBATCH)) {
+                            Experiment other = option == Experiment.EARLY ? Experiment.NOBATCH : Experiment.EARLY;
+                            if (other.enabled(home)) {
+                                if (!other.set(home, false)) {
+                                    button.post(this::render);
+                                    return;
+                                }
+                                button.post(this::render);
+                            }
+                        }
                         if (!option.set(home, checked)) {
                             android.widget.Toast.makeText(this, R.string.experiment_error,
                                     android.widget.Toast.LENGTH_SHORT).show();

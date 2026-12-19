@@ -46,6 +46,10 @@ jobs:
           go-version-file: tools/fwprep/go.mod
           cache-dependency-path: tools/fwprep/go.sum
 
+      - name: SpringBoard managed preferences
+        working-directory: tools/fwprep
+        run: go test -run '^TestIslandPreference$' .
+
       - uses: actions/cache/restore@v6
         id: gpu-dist
         with:

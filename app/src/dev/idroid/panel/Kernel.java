@@ -98,6 +98,7 @@ final class Kernel {
         BootStats boot = new BootStats(android.os.SystemClock.elapsedRealtime(), DisplayLink.frames());
         stats = boot;
         File home = home(c);
+        if (!safe) Experiment.recoverDisplay(home);
         java.util.List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
         java.util.List<String> decoders = takeDecoderOptions(extra);
         String customSerial = serial(c);
@@ -152,7 +153,7 @@ final class Kernel {
             String mode = display == null ? "1170x2532@3" : display.spec();
             if (!safe) {
                 Experiment.kernel(home, cmd, decoders);
-                if (Experiment.ISLAND.enabled(home)) mode += " island";
+                if (Experiment.ISLAND.enabled(home)) mode += " island-v2";
             }
             if (!mode.equals(prefs.getString("boot-display", null))) {
                 clearMobileGestaltCache(new File(home, "root"));
@@ -204,7 +205,7 @@ final class Kernel {
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
         boolean requestsGpu = BootStats.requestsGpu(cmd);
-        if (device.ios()) Locales.apply(c, new File(home, "root"));  // Android's languages, region, clock format
+        if (device.ios()) Locales.apply(c, new File(home, "root"), cmd.contains("--dynamic-island") && cmd.contains("always"));  // Android's languages, region, clock format
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         File ended = new File(home, "ikernel.reboot");
         ended.delete();  // what an earlier system said as it ended
@@ -212,6 +213,8 @@ final class Kernel {
         video = VideoDecoderLink.forBoot(home, !decoders.isEmpty());
         if (video != null) cmd.addAll(beforeExtra, decoders);
         try {
+            c.getSharedPreferences("network-check", Context.MODE_PRIVATE).edit()
+                    .putLong("active", System.currentTimeMillis()).apply();
             LogShare.beforeBoot(home);
             process = new ProcessBuilder(cmd)
                     .directory(home)

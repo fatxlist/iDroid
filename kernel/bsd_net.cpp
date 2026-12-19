@@ -2605,6 +2605,17 @@ bool global_ipv6_unreachable(int fd, const sockaddr* sa) {
   return bad;
 }
 
+// A virtual interface can acknowledge the SYN locally between connect and
+// installing kqueue watches. Do not consume SO_ERROR or stall a nonblocking fd.
+bool established_now(int fd) {
+  pollfd ready{fd, POLLOUT, 0};
+  sockaddr_storage peer{};
+  socklen_t len = sizeof peer;
+  return poll(&ready, 1, 0) > 0 && (ready.revents & POLLOUT) &&
+         !(ready.revents & (POLLERR | POLLHUP)) &&
+         !getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &len);
+}
+
 Sys connect_socket(int fd, Address& dst) {
   // Network.framework can retry QUIC migration indefinitely without NECP
   // flow registration. Give WebKit and the guest network check the same TCP
@@ -2633,32 +2644,36 @@ Sys connect_socket(int fd, Address& dst) {
   // Some VPNs advertise an Ethernet MTU even when encapsulation leaves less
   // room. Bound the advertised TCP segment before the SYN on the selected
   // tunnel, without changing Android routing, DNS or TLS verification.
-  if (https && network_route().vpn()) {
+  const auto route = https ? network_route() : NetworkRoute{};
+  if (route.vpn()) {
     int mss = 1200;
     setsockopt(fd, IPPROTO_TCP, TCP_MAXSEG, &mss, sizeof mss);
   }
-  if (diagnostic) {
+  static std::atomic<unsigned> samples{0};
+  const bool trace = diagnostic || (webkit && samples.fetch_add(1, std::memory_order_relaxed) < 8);
+  if (trace) {
     if (auto meta = socket_meta(fd, true)) meta->check_https = true;
+  }
+  if ((diagnostic || webkit) && route.vpn()) {
+    // Don't hold a short final TLS record behind an outstanding segment.
+    const int on = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
   }
   Sys result;
   {
     threads::BlockingGuard bg(threads::fd_may_block(fd));
     result = host(connect(fd, dst.ptr(), dst.len));
   }
-  if (diagnostic) logf("network check: IPv%d connect result=%d",
-                       dst.storage.ss_family == AF_INET ? 4 : 6, static_cast<int>(result.err));
-  if (webkit) {
-    // Surface initial connection state without logging destinations or payloads.
-    static std::atomic<unsigned> samples{0};
-    if (samples.fetch_add(1, std::memory_order_relaxed) < 4) {
-      auto route = network_route();
-      logf("WebKit HTTPS: IPv%d connect=%d, live=%d, matched=%d, default flag=%d",
-           dst.storage.ss_family == AF_INET ? 4 : 6, static_cast<int>(result.err),
-           route.routed(), route.published, static_cast<int>(route.flags & 1));
-    }
-  }
   if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
   else kevent::socket_ready(fd);
+  // Cover ordinary connect and zero-data connectx as well as a first write.
+  if ((diagnostic || webkit) && result.err == d::EINPROGRESS_ && established_now(fd))
+    result = Sys::ok();
+  if (trace)
+    logf("%s: IPv%d connect=%d, live=%d, matched=%d, vpn=%d",
+         diagnostic ? "network check" : "WebKit HTTPS",
+         dst.storage.ss_family == AF_INET ? 4 : 6, static_cast<int>(result.err),
+         route.routed(), route.published, route.vpn());
   return result;
 }
 
@@ -4158,12 +4173,14 @@ uint32_t net_guest_ifindex_to_host(uint32_t gif) { return guest_ifindex_to_host(
 uint32_t net_host_ifindex_to_guest(uint32_t hif) { return host_ifindex_to_guest(hif); }
 
 void net_fd_closed(int fd) {
-  if (!strcmp(g_exe_path, "/usr/libexec/idroid-installd")) {
+  const bool diagnostic = !strcmp(g_exe_path, "/usr/libexec/idroid-installd");
+  if (diagnostic || std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
     if (auto m = socket_meta(fd, false); m && m->check_https.exchange(false)) {
       tcp_info t{};
       socklen_t len = sizeof t;
       if (!getsockopt(fd, IPPROTO_TCP, TCP_INFO, &t, &len))
-        logf("network check: TCP state=%u data out=%u in=%u retransmits=%u mss=%u",
+        logf("%s: TCP state=%u data out=%u in=%u retransmits=%u mss=%u",
+             diagnostic ? "network check" : "WebKit HTTPS",
              t.tcpi_state, t.tcpi_data_segs_out, t.tcpi_data_segs_in, t.tcpi_total_retrans, t.tcpi_snd_mss);
     }
   }
@@ -4500,15 +4517,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         // handshake completes before connectx returns. Do not lose the
         // first write in that window. Leave failures in SO_ERROR for kqueue
         // and preserve the nonblocking result on a pending handshake.
-        if (out->err && !initial.empty()) {
-          pollfd ready{fd, POLLOUT, 0};
-          sockaddr_storage peer{};
-          socklen_t len = sizeof peer;
-          if (poll(&ready, 1, 0) > 0 && (ready.revents & POLLOUT) &&
-              !(ready.revents & (POLLERR | POLLHUP)) &&
-              !getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &len))
-            *out = Sys::ok();
-        }
+        if (out->err && !initial.empty() && established_now(fd)) *out = Sys::ok();
         if (!out->err && !initial.empty()) {
           msghdr msg{};
           msg.msg_iov = initial.data();

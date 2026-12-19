@@ -41,8 +41,8 @@ struct Stream {
 }  // namespace
 
 int main() {
-  check(FramePace::most(k60) == 1 && FramePace::most(k120) == 3, "refresh caps");
-  check(FramePace::most(1000000000ull / 90) == 2, "90 Hz cap");
+  check(FramePace::most(k60) == 1 && FramePace::most(k120) == 1, "refresh caps");
+  check(FramePace::most(1000000000ull / 90) == 1, "90 Hz cap");
   check(FramePace::most(1000000000ull / 30) == 0, "no extra delay at 30 Hz");
   FramePace pace;
   check(!pace.not_before(1, k60, 1, kLead, 0) && !pace.not_before(2, 0, 1, kLead, k60),

@@ -6,7 +6,7 @@
     <string name="exp_direct">Прямой вывод</string>
     <string name="exp_direct_detail">Передавать кадры приложению без промежуточного процесса.</string>
     <string name="exp_early">Ранний вывод кадров</string>
-    <string name="exp_early_detail">Ставить копирование в очередь при приёме кадра GPU. Возможны артефакты видео.</string>
+    <string name="exp_early_detail">Ставить копирование в очередь при приёме кадра GPU. Возможно мерцание. Отключает раздельные команды GPU.</string>
     <string name="exp_blur">Переменное размытие</string>
     <string name="exp_blur_detail">Использовать проходы рендеринга для размытия. Проверьте Dock и Пункт управления.</string>
     <string name="exp_unpaced">Без ожидания развёртки</string>
@@ -14,7 +14,7 @@
     <string name="exp_apps">GPU только для приложений</string>
     <string name="exp_apps_detail">Передать системную композицию процессору. Интерфейс может замедлиться.</string>
     <string name="exp_nobatch">Раздельные команды GPU</string>
-    <string name="exp_nobatch_detail">Отправлять операции с ресурсами по одной для диагностики сбоев. Повышает нагрузку на CPU.</string>
+    <string name="exp_nobatch_detail">Отправлять операции с ресурсами по одной для диагностики сбоев. Повышает нагрузку на CPU и отключает ранний вывод.</string>
     <string name="exp_copy">Копирование поверхностей</string>
     <string name="exp_copy_detail">Отключить совместное использование памяти поверхностей с GPU. Увеличивает объём копирования.</string>
     <string name="exp_trace">Журнал времени кадров</string>

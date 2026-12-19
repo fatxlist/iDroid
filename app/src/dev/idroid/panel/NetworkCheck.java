@@ -28,8 +28,11 @@ final class NetworkCheck {
     // 主线程管理同一次检查。重新打开对话框只订阅现有任务，不再发出网络请求。
     private static NetworkCheck current;
     static String lastResult(Context c) {
-        return c.getSharedPreferences("network-check", Context.MODE_PRIVATE)
-                .getString("summary", "not run");
+        android.content.SharedPreferences prefs = c.getSharedPreferences("network-check", Context.MODE_PRIVATE);
+        String summary = prefs.getString("summary", null);
+        if (summary == null) return "not run";
+        return prefs.getLong("boot", -1) == prefs.getLong("active", 0)
+                ? summary : "previous boot or version only\n" + summary;
     }
     private final Device device;
     private final ArrayList<WeakReference<AlertDialog>> dialogs = new ArrayList<>();
@@ -170,6 +173,7 @@ final class NetworkCheck {
         if (Device.current(c) != device || !device.ios() || !device.installed(c))
             return c.getString(R.string.net_not_running);
         // 只读取本次独占创建的文件描述符，旧进程的迟到结果无法写入下一次检查。
+        long boot = c.getSharedPreferences("network-check", Context.MODE_PRIVATE).getLong("active", 0);
         File file = new File(device.home(c), "network-check.report");
         Files.deleteIfExists(file.toPath());
         FileDescriptor fd = Os.open(file.getPath(), OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW
@@ -197,6 +201,7 @@ final class NetworkCheck {
             String summary = new java.util.Date() + "\n" + androidNetwork(c) + "\n" + guest;
             if (raw.equals("++")) summary += "\nGuest HTTPS completion missing at Android deadline";
             c.getSharedPreferences("network-check", Context.MODE_PRIVATE).edit()
+                    .putLong("boot", boot)
                     .putString("summary", summary).apply();
             return guest;
         } finally {

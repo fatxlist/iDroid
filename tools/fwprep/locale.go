@@ -213,8 +213,31 @@ func mergePlist(path string, keys map[string]any) error {
 	return os.Rename(tmp, path)
 }
 
+// This fork already keeps the clock and lock-screen policies here. Merge
+// the idle aperture setting in the same user domain, even on an unchanged locale.
+func islandPreference(root string, on bool) error {
+	path := filepath.Join(root, "private/var/Managed Preferences/mobile/com.apple.springboard.plist")
+	const key = "SBAlwaysRenderSystemApertureFillOnGPU"
+	if raw, err := os.ReadFile(path); err == nil {
+		var doc map[string]any
+		if _, err := plist.Unmarshal(raw, &doc); err != nil || doc == nil {
+			return fmt.Errorf("unreadable SpringBoard policy at %s", path)
+		}
+		if value, ok := doc[key].(bool); (ok && value == on) || (!ok && !on) {
+			return nil
+		}
+	} else if !os.IsNotExist(err) || !on {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return mergePlist(path, map[string]any{key: on})
+}
+
 func localeCmd(args []string) error {
 	fl := flag.NewFlagSet("locale", flag.ExitOnError)
+	fill := fl.String("island-fill", "", "true or false: render the idle island in the framebuffer")
 	root := fl.String("root", "", "the root")
 	var s localeSettings
 	fl.StringVar(&s.Locale, "locale", "", "ICU locale, e.g. en_US")
@@ -234,6 +257,14 @@ func localeCmd(args []string) error {
 	}
 	if *kbs != "" {
 		s.Keyboards = strings.Split(*kbs, ",")
+	}
+	if *fill != "" {
+		if *fill != "true" && *fill != "false" {
+			return fmt.Errorf("invalid island-fill value")
+		}
+		if err := islandPreference(*root, *fill == "true"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
 	}
 	return applyLocale(*root, s)
 }
