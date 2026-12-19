@@ -44,12 +44,12 @@ enum Experiment {
         }
     }
 
-    // One-time recovery for the old unbatched early-copy configuration.
+    // Restore batching after a diagnostic run or an old early-copy conflict.
     // Keep individual experiments selectable after the upgrade.
     static void recoverDisplay(File home) {
-        File stamp = new File(home, "display-sync-v2");
+        File stamp = new File(home, "display-sync-v3");
         if (stamp.exists()) return;
-        if (EARLY.enabled(home) && NOBATCH.enabled(home)) {
+        if (NOBATCH.enabled(home) && (EARLY.enabled(home) || TRACE.enabled(home))) {
             if (!EARLY.set(home, false) || !NOBATCH.set(home, false) || !TRACE.set(home, false)) return;
         }
         try {

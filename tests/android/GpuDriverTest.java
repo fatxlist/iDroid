@@ -136,6 +136,7 @@ public class GpuDriverTest {
             Experiment.NOBATCH.set(home, true);
             Experiment.TRACE.set(home, true);
             Experiment.recoverDisplay(home);
+            // A deliberate selection after the migration must persist.
             Experiment.kernel(home, options, decoders);
             Experiment.gpu(home, options);
             if (!options.containsAll(Arrays.asList("--dynamic-island", "always", "--no-frame-pace",
@@ -150,7 +151,22 @@ public class GpuDriverTest {
             Experiment.gpu(home, options);
             if (!options.contains("IDROID_PRESENT_AT_COMMIT=1")) throw new AssertionError(options);
             Experiment.EARLY.set(home, false);
-            Files.delete(new File(home, "display-sync-v2").toPath());
+            File stamp = new File(home, "display-sync-v3");
+            Files.delete(stamp.toPath());
+            File old = new File(home, "display-sync-v2");
+            Files.createFile(old.toPath());
+            Experiment.NOBATCH.set(home, true);
+            Experiment.TRACE.set(home, true);
+            Experiment.DIRECT.set(home, true);
+            Experiment.recoverDisplay(home);
+            options.clear();
+            Experiment.gpu(home, options);
+            Experiment.kernel(home, options, decoders);
+            if (!options.equals(Arrays.asList("--env", "IDROID_DISPLAY_DIRECT=1")))
+                throw new AssertionError("diagnostic settings after upgrade: " + options);
+            Experiment.DIRECT.set(home, false);
+            Files.delete(old.toPath());
+            Files.delete(stamp.toPath());
             checkCacheReset(home);
             List<String> blur = new java.util.ArrayList<>();
             Gpu.variableBlurOptions(home, blur);
