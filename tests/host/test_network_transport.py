@@ -150,24 +150,24 @@ public class TransportReplay {
         // An unsorted full VPN default need not use /0 or the conventional /1 pair.
         vp.routes=java.util.Arrays.asList(new RouteInfo("192.0.0.0",2),new RouteInfo("0.0.0.0",2),
                 new RouteInfo("128.0.0.0",2),new RouteInfo("64.0.0.0",2));
-        cm.caps.put(v,vpn); cm.vpn.onAvailable(v); expect(0x0825,0x0727);
+        cm.caps.put(v,vpn); cm.vpn.onAvailable(v); expect(0x08a5,0x0727);
         vp.routes=vp.routes.subList(0,3); cm.vpn.onLinkPropertiesChanged(v,vp); expect(0x0727);
         vp.routes=java.util.Arrays.asList(new RouteInfo("128.0.0.0",1),new RouteInfo("0.0.0.0",2),
                 new RouteInfo("64.0.0.0",2),new RouteInfo("0.0.0.0",3));
-        cm.vpn.onLinkPropertiesChanged(v,vp); expect(0x0825,0x0727);
+        cm.vpn.onLinkPropertiesChanged(v,vp); expect(0x08a5,0x0727);
         if (!new String(Files.readAllBytes(home.resolve("network-dns")),"UTF-8").equals("198.51.100.53\n"))
             throw new AssertionError("VPN DNS precedence");
-        vpn.metered=true; cm.vpn.onCapabilitiesChanged(v,vpn); expect(0x0865,0x0727);
+        vpn.metered=true; cm.vpn.onCapabilitiesChanged(v,vpn); expect(0x08e5,0x0727);
         // Android may select a VPN with intentional reserved-space exclusions.
         // It is still published as defaultNetwork even without complete /0 coverage.
         vp.routes=java.util.Arrays.asList(new RouteInfo("0.0.0.0",1),new RouteInfo("128.0.0.0",2),
                 new RouteInfo("192.0.0.0",3));
-        cm.active=v; cm.primary.onAvailable(v); expect(0x0864);
-        vpn.validated=true; cm.primary.onCapabilitiesChanged(v,vpn); expect(0x0865);
+        cm.active=v; cm.primary.onAvailable(v); expect(0x08e4);
+        vpn.validated=true; cm.primary.onCapabilitiesChanged(v,vpn); expect(0x08e5);
         if (!new String(Files.readAllBytes(home.resolve("network-dns")),"UTF-8").equals("198.51.100.53\n"))
             throw new AssertionError("validated default lost VPN DNS");
         vp.routes=vp.routes.subList(0,2);
-        cm.primary.onLinkPropertiesChanged(v,vp); expect(0x0864);
+        cm.primary.onLinkPropertiesChanged(v,vp); expect(0x08e4);
         cm.active=a; cm.primary.onAvailable(a); expect(0x0727);
         cm.vpn.onLost(v); expect(0x0727);
         // Leave genuinely different callback capabilities cached for a before

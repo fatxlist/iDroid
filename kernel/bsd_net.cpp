@@ -9,6 +9,7 @@
 #include <linux/errqueue.h>
 #include <linux/tcp.h>
 #include <net/if.h>
+#include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
@@ -157,6 +158,7 @@ struct SocketMeta {
   std::atomic<bool> hdrincl{false};
   // A Darwin AF_MULTIPATH socket, carried by a dual-stack TCP socket (open_socket).
   std::atomic<bool> multipath{false};
+  std::atomic<bool> check_https{false};
   // SO_SNDBUF, SO_RCVBUF as the guest set them (0: never set; socket_buffer).
   std::atomic<int32_t> buf_size[2]{};
   // Allocated only for ICMPv4/ICMPv6 sockets; guarded by g_meta_lock (also held across fork).
@@ -2628,6 +2630,16 @@ Sys connect_socket(int fd, Address& dst) {
     kevent::socket_ready(fd);
     return Sys::fail(d::err(ENETUNREACH));
   }
+  // Some VPNs advertise an Ethernet MTU even when encapsulation leaves less
+  // room. Bound the advertised TCP segment before the SYN on the selected
+  // tunnel, without changing Android routing, DNS or TLS verification.
+  if (https && network_route().vpn()) {
+    int mss = 1200;
+    setsockopt(fd, IPPROTO_TCP, TCP_MAXSEG, &mss, sizeof mss);
+  }
+  if (diagnostic) {
+    if (auto meta = socket_meta(fd, true)) meta->check_https = true;
+  }
   Sys result;
   {
     threads::BlockingGuard bg(threads::fd_may_block(fd));
@@ -4146,6 +4158,15 @@ uint32_t net_guest_ifindex_to_host(uint32_t gif) { return guest_ifindex_to_host(
 uint32_t net_host_ifindex_to_guest(uint32_t hif) { return host_ifindex_to_guest(hif); }
 
 void net_fd_closed(int fd) {
+  if (!strcmp(g_exe_path, "/usr/libexec/idroid-installd")) {
+    if (auto m = socket_meta(fd, false); m && m->check_https.exchange(false)) {
+      tcp_info t{};
+      socklen_t len = sizeof t;
+      if (!getsockopt(fd, IPPROTO_TCP, TCP_INFO, &t, &len))
+        logf("network check: TCP state=%u data out=%u in=%u retransmits=%u mss=%u",
+             t.tcpi_state, t.tcpi_data_segs_out, t.tcpi_data_segs_in, t.tcpi_total_retrans, t.tcpi_snd_mss);
+    }
+  }
   set_inert_ctl(fd, false);
   ctl_close(fd);
   meta_close(fd);
@@ -4475,6 +4496,19 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       *out = e ? Sys::fail(e) : lo_connected(fd, dst, connect_socket(fd, dst));
       if (!out->err || out->err == d::EINPROGRESS_) {
         size_t written = 0;
+        // On a local tunnel Linux often reports EINPROGRESS even when the
+        // handshake completes before connectx returns. Do not lose the
+        // first write in that window. Leave failures in SO_ERROR for kqueue
+        // and preserve the nonblocking result on a pending handshake.
+        if (out->err && !initial.empty()) {
+          pollfd ready{fd, POLLOUT, 0};
+          sockaddr_storage peer{};
+          socklen_t len = sizeof peer;
+          if (poll(&ready, 1, 0) > 0 && (ready.revents & POLLOUT) &&
+              !(ready.revents & (POLLERR | POLLHUP)) &&
+              !getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &len))
+            *out = Sys::ok();
+        }
         if (!out->err && !initial.empty()) {
           msghdr msg{};
           msg.msg_iov = initial.data();

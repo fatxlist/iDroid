@@ -813,6 +813,17 @@ int main() {
     }
     close(static_cast<int>(fd));
 
+    fd = call(B_socket, {2, SOCK_STREAM, 0}).v0;
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    auto async = dial();
+    int accepted = accept(listener, nullptr, nullptr);
+    char packet[5]{};
+    bool sent = !async.err && *P<size_t>(6200) == 5 && accepted >= 0 &&
+                recv(accepted, packet, 5, MSG_DONTWAIT) == 5 && !memcmp(packet, "hello", 5);
+    check("nonblocking connectx sends once or leaves the entire write pending",
+          sent || (async.err == darwin::EINPROGRESS_ && *P<size_t>(6200) == 0));
+    if (accepted >= 0) close(accepted);
+    close(fd);
     auto mp = call(B_socket, {39, SOCK_STREAM, 0});
     check("AF_MULTIPATH accepts streams only", !mp.err && call(B_socket, {39, SOCK_DGRAM, 0}).err);
     if (!mp.err) {

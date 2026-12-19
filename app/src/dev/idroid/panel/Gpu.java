@@ -94,6 +94,7 @@ final class Gpu {
             for (Attempt a : order) {
                 List<String> cmd = a.command(host);
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
+                Experiment.gpu(home, cmd);
                 cmd.addAll(flags);
                 if (display != null) {
                     Collections.addAll(cmd, "--mode", display.mode());
@@ -224,7 +225,7 @@ final class Gpu {
     }
 
     private static List<Attempt> attempts(File home) {
-        boolean appsOnly = new File(home, "gpu-apps-only").exists();
+        boolean appsOnly = Experiment.APPS.enabled(home);
         return attempts(appsOnly, new File(home, "no-gpu").exists());
     }
 
@@ -334,7 +335,7 @@ final class Gpu {
 
     // Upstream #2559 was reverted in this fork. Keep the two flags paired for device A/B runs.
     static void variableBlurOptions(File home, List<String> options) {
-        if (new File(home, "render-pass-blur").isFile()) {
+        if (Experiment.BLUR.enabled(home)) {
             Collections.addAll(options, "--system-env", "CA_DISABLE_COMPUTE_COPY_BASE_MIP=1",
                     "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
         }

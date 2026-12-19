@@ -150,6 +150,10 @@ final class Kernel {
             // The iPhone and Pixel modes are both 3x. Invalidate all generated
             // MobileGestalt copies on geometry changes, including the mobile cache.
             String mode = display == null ? "1170x2532@3" : display.spec();
+            if (!safe) {
+                Experiment.kernel(home, cmd, decoders);
+                if (Experiment.ISLAND.enabled(home)) mode += " island";
+            }
             if (!mode.equals(prefs.getString("boot-display", null))) {
                 clearMobileGestaltCache(new File(home, "root"));
                 prefs.edit().putString("boot-display", mode).commit();
@@ -436,7 +440,7 @@ final class Kernel {
         for (int i = 0; i + 1 < extra.size(); ) {
             String option = extra.get(i++);
             if (!option.startsWith("-")) break;
-            if ("--no-qos-nice".equals(option)) continue;
+            if (BootStats.optionWidth(option) == 1) continue;
             String value = extra.get(i++);
             if ("--panel-socket".equals(option)) socket = value;
         }
@@ -626,7 +630,7 @@ final class Kernel {
                 String v = extra.get(++i);
                 if (v.length() > 63) v = v.substring(0, 63);  // kernel/iokit.cpp g_serial_override[64]
                 effective = v.isEmpty() ? defaultSerial : v;
-            } else if (!"--no-qos-nice".equals(arg) && i + 1 < extra.size()) {
+            } else if (BootStats.optionWidth(arg) != 1 && i + 1 < extra.size()) {
                 i++;  // every other ikernel option takes one value
             }
         }

@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package dev.idroid.panel;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.Collections;
+import java.util.List;
+
+/** Per-device boot markers. Manual argument files stay untouched. */
+enum Experiment {
+    IPC("rcv-spin", R.string.exp_ipc, R.string.exp_ipc_detail),
+    DIRECT("display-direct", R.string.exp_direct, R.string.exp_direct_detail),
+    EARLY("present-at-commit", R.string.exp_early, R.string.exp_early_detail),
+    BLUR("render-pass-blur", R.string.exp_blur, R.string.exp_blur_detail),
+    UNPACED("no-frame-pace", R.string.exp_unpaced, R.string.exp_unpaced_detail),
+    APPS("gpu-apps-only", R.string.exp_apps, R.string.exp_apps_detail),
+    NOBATCH("no-batch", R.string.exp_nobatch, R.string.exp_nobatch_detail),
+    COPY("copy-surfaces", R.string.exp_copy, R.string.exp_copy_detail),
+    TRACE("trace-frames", R.string.exp_trace, R.string.exp_trace_detail),
+    AVC("avc-decoder", R.string.exp_avc, R.string.exp_avc_detail),
+    HEVC("hevc-decoder", R.string.exp_hevc, R.string.exp_hevc_detail),
+    ISLAND("dynamic-island", R.string.exp_island, R.string.exp_island_detail),
+    FILL("island-fill", R.string.exp_fill, R.string.exp_fill_detail);
+
+    final String marker;
+    final int title, detail;
+
+    Experiment(String marker, int title, int detail) {
+        this.marker = marker;
+        this.title = title;
+        this.detail = detail;
+    }
+
+    boolean enabled(File home) { return new File(home, marker).isFile(); }
+
+    boolean set(File home, boolean on) {
+        File file = new File(home, marker);
+        try {
+            if (on) file.createNewFile();
+            else if (file.isFile()) file.delete();
+            return enabled(home) == on;
+        } catch (IOException | SecurityException e) {
+            return false;
+        }
+    }
+
+    static void gpu(File home, List<String> flags) {
+        if (DIRECT.enabled(home)) Collections.addAll(flags, "--env", "IDROID_DISPLAY_DIRECT=1");
+        if (EARLY.enabled(home)) Collections.addAll(flags, "--env", "IDROID_PRESENT_AT_COMMIT=1");
+        if (NOBATCH.enabled(home)) flags.add("--no-batch");
+        if (COPY.enabled(home)) Collections.addAll(flags, "--surface-ram", "0");
+        if (TRACE.enabled(home)) flags.add("-v");
+    }
+
+    static void kernel(File home, List<String> cmd, List<String> decoders) {
+        if (IPC.enabled(home)) Collections.addAll(cmd, "--rcv-spin", "100");
+        if (UNPACED.enabled(home)) cmd.add("--no-frame-pace");
+        if (TRACE.enabled(home)) Collections.addAll(cmd, "--log", "frames");
+        if (ISLAND.enabled(home)) Collections.addAll(cmd, "--dynamic-island",
+                FILL.enabled(home) ? "always" : "activities");
+        if (AVC.enabled(home) && !decoders.contains("--avc-decoder")) decoders.add("--avc-decoder");
+        if (HEVC.enabled(home) && !decoders.contains("--hevc-decoder")) decoders.add("--hevc-decoder");
+    }
+}

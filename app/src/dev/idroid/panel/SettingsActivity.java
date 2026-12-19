@@ -44,7 +44,7 @@ import java.io.InputStream;
  * own (AndroidManifest.xml), so that opening it leaves iOS's where it is.
  */
 public final class SettingsActivity extends Activity {
-    private enum Page { MAIN, ABOUT, LICENSES, TEXT }
+    private enum Page { MAIN, EXPERIMENTS, ABOUT, LICENSES, TEXT }
 
     private Ui ui;
     private int WHITE, GREY, GREEN, RED;  // the palette (Ui), under the names the code reads
@@ -193,6 +193,7 @@ public final class SettingsActivity extends Activity {
         updateDetail = logsDetail = null;
         switch (page) {
             case MAIN: main(); break;
+            case EXPERIMENTS: experiments(); break;
             case ABOUT: about(); break;
             case LICENSES: licenses(); break;
             case TEXT: text(); break;
@@ -382,6 +383,8 @@ public final class SettingsActivity extends Activity {
         ui.switchRow(g, getString(R.string.settings_performance),
                 getString(R.string.settings_performance_detail), PerformanceOverlay.enabled(this),
                 (button, checked) -> PerformanceOverlay.setEnabled(this, checked));
+        if (current == Device.PHONE)
+            row(g, getString(R.string.experiments), getString(R.string.experiments_detail), v -> go(Page.EXPERIMENTS));
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = ui.row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail),
                 R.string.settings_logs_help, v -> shareLogs());
@@ -804,6 +807,22 @@ public final class SettingsActivity extends Activity {
             startActivity(new Intent(action));
         } catch (ActivityNotFoundException e) {
             android.widget.Toast.makeText(this, action, android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void experiments() {
+        title.setText(R.string.experiments);
+        java.io.File home = Kernel.home(this);
+        LinearLayout g = group(getString(R.string.experiments_detail));
+        for (Experiment option : Experiment.values()) {
+            ui.switchRow(g, getString(option.title), getString(option.detail), option.enabled(home),
+                    (button, checked) -> {
+                        if (!option.set(home, checked)) {
+                            android.widget.Toast.makeText(this, R.string.experiment_error,
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                            button.post(this::render);
+                        }
+                    });
         }
     }
 

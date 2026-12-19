@@ -96,6 +96,21 @@ public class GpuDriverTest {
         File isp = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
         try {
             checkCacheInputs(home);
+            List<String> options = new java.util.ArrayList<>(), decoders = new java.util.ArrayList<>();
+            Experiment.kernel(home, options, decoders);
+            Experiment.gpu(home, options);
+            if (!options.isEmpty() || !decoders.isEmpty()) throw new AssertionError("experiment defaults");
+            for (Experiment option : Experiment.values())
+                if (option.enabled(home) || !option.set(home, true)) throw new AssertionError(option);
+            Experiment.kernel(home, options, decoders);
+            Experiment.gpu(home, options);
+            if (!options.containsAll(Arrays.asList("--dynamic-island", "always", "--no-frame-pace",
+                    "--rcv-spin", "100", "--no-batch", "--surface-ram", "0", "-v", "--log", "frames",
+                    "IDROID_DISPLAY_DIRECT=1", "IDROID_PRESENT_AT_COMMIT=1")) ||
+                    !decoders.equals(Arrays.asList("--avc-decoder", "--hevc-decoder")))
+                throw new AssertionError(options);
+            for (Experiment option : Experiment.values())
+                if (!option.set(home, false) || option.enabled(home)) throw new AssertionError(option);
             checkCacheReset(home);
             List<String> blur = new java.util.ArrayList<>();
             Gpu.variableBlurOptions(home, blur);

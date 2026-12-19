@@ -22,6 +22,20 @@ encoder and small-floor patches were left out. Guest bundle source
 updates only take effect when the packaged guest bundle includes them.
 The APK workflow takes the guest bundle from prebuilt assets.
 
+## Experiments on the phone
+
+Open Settings → Experiments and change one option per full iOS boot. All switches
+start off in a fresh installation. The direct link, variable blur and early
+presentation switches replace the need for the manual steps below. Existing
+argument files still apply. The switches leave those files intact.
+
+The Mach IPC switch caps adaptive polling at 100 µs. Immediate frames disables
+refresh pacing. The display copy and individual message switches are diagnostic
+fallbacks with extra memory traffic or CPU cost. Frame timing writes to both
+kernel and GPU logs. Disable it after a run. Native Dynamic Island uses the
+closest iPhone display profile. Its idle fill switch only applies with the island
+enabled. The AVC and HEVC switches start the Android decoder bridge at boot.
+
 ## Three independent frame timing experiments
 
 Change one option at a time from the default configuration. Run the same guest build
