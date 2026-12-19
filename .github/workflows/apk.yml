@@ -48,7 +48,12 @@ jobs:
 
       - name: SpringBoard managed preferences
         working-directory: tools/fwprep
-        run: go test -run '^TestIslandPreference$' .
+        run: |
+          sources=()
+          for f in *.go; do
+            if [[ "$f" != *_test.go ]]; then sources+=("$f"); fi
+          done
+          ./with-apfs.sh test -run '^TestIslandPreference$' "${sources[@]}" locale_test.go
 
       - uses: actions/cache/restore@v6
         id: gpu-dist
