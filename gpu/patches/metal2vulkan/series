@@ -77,3 +77,6 @@ Runtime-track-heap-texture-shadows-per-overlapping-p.patch
 Runtime-flush-only-dirty-host-write-ranges-on-Point-.patch
 Runtime-back-off-repeated-graphics-compiler-aborts-o.patch
 Runtime-recycle-recorded-primary-buffers-before-seco.patch
+Runtime-keep-linear-attachment-backing-within-its-ro.patch
+Runtime-keep-queued-index-releases-ahead-of-views.patch
+Runtime-bound-mobile-submission-bursts-to-eight-buff.patch
