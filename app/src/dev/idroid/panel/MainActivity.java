@@ -887,10 +887,29 @@ public final class MainActivity extends Activity {
     }
 
     private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int gpuNoticeBoot = -1;
+
+    private void checkDisplayHost() {
+        int boot = Kernel.generation();
+        if (gpuNoticeBoot == boot || !Kernel.displayLost(boot) || isFinishing() || isDestroyed()) return;
+        gpuNoticeBoot = boot;
+        android.content.Context app = getApplicationContext();
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.gpu_display_lost)
+                .setMessage(R.string.gpu_restart_detail)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.gpu_restart, (dialog, which) -> new Thread(() -> {
+                    if (Kernel.restartOnCpu(app, boot)) runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) recreate();
+                    });
+                }, "restart-display").start()).show();
+    }
+
     /** The phone's own volume, to iOS: only a change, and not while iOS's is landing. */
     private final Runnable volumePoll = new Runnable() {
         @Override
         public void run() {
+            if (resumed && !isInPictureInPictureMode()) checkDisplayHost();
             panel.sampleFrames();
             syncDisplayRefreshRate();
             if (bootHelp != null && resumed && !isInPictureInPictureMode()) bootHelp.update();

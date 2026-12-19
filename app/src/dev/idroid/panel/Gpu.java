@@ -51,25 +51,24 @@ final class Gpu {
         Driver(String id, String label) { this.id = id; this.label = label; }
     }
 
-    /** The user's choice to have iOS drawn on the CPU where the GPU cannot draw for it. */
-    private static final String CPU_PREF = "cpu_rendering";
+    // PowerVR on Pixel 10 can fault inside RGXKickTA after a successful probe.
+    static boolean softwareDefault(String device) {
+        return "frankel".equalsIgnoreCase(device);
+    }
+
+    private static String rendererKey() {
+        return softwareDefault(Build.DEVICE) ? "frankel_cpu_rendering" : "cpu_rendering";
+    }
 
     static boolean cpuChosen(Context c) {
-        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(CPU_PREF, false);
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                .getBoolean(rendererKey(), softwareDefault(Build.DEVICE));
     }
 
     static void chooseCpu(Context c, boolean on) {
-        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(CPU_PREF, on).apply();
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(rendererKey(), on).apply();
     }
 
-    /**
-     * Drawn on the CPU iOS is slow, and where that was what a device got without asking, it
-     * read as a bug of iDroid's. So a device whose GPU cannot draw for iOS is not supported:
-     * the guide stops at its GPU step and a boot does not start (Kernel.boot), unless the
-     * user chose CPU rendering there, told what to expect (SetupActivity.chooseCpu; Settings
-     * turns it off again). For development an empty file no-gpu beside the root leaves the
-     * GPU out on purpose.
-     */
     static boolean cpuAllowed(Context c, File home) {
         return cpuChosen(c) || new File(home, "no-gpu").exists();
     }
@@ -79,7 +78,7 @@ final class Gpu {
      * where there is no host to start. See attempts() for driver and compositor selection.
      */
     static List<String> start(Context c, File home, PhoneDisplay display, boolean enableCamera) {
-        if (!supportsHost()) return Collections.emptyList();
+        if (cpuChosen(c) || !supportsHost()) return Collections.emptyList();
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
         if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
@@ -109,6 +108,8 @@ final class Gpu {
                 Process p = launch(cmd, dir, log, a.small);
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, SOCKET)) {
+                    if (a.probe == Probe.YES)
+                        Kernel.watchGpu(c.getApplicationContext(), p, Kernel.generation());
                     Log.i(TAG, "the GPU's host is up (" + a.name() + ", " + a.probe + ")");
                     try {
                         File root = new File(home, "root");

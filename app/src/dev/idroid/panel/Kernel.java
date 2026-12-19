@@ -28,7 +28,7 @@ final class Kernel {
     private static final String SERIAL_FIRST = "CDFGHJKMNP";
     private static final String SERIAL_CHARS = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
     static volatile BootStats stats;
-    private static Process process;  // the first ikernel process (launchd), if this app process started it
+    private static volatile Process process;  // the first ikernel process (launchd), if this app process started it
     private static final String AVC_DECODER = "--avc-decoder";
     private static final String HEVC_DECODER = "--hevc-decoder";
     private static VideoDecoderLink video;  // owned by this boot, not by an Activity
@@ -278,6 +278,37 @@ final class Kernel {
      */
     static boolean started() {
         return process != null;
+    }
+
+    private static volatile int lostDisplayBoot = -1;
+
+    static boolean displayLost(int boot) {
+        return boot == generation && boot == lostDisplayBoot && process != null;
+    }
+
+    static void watchGpu(Context app, Process host, int boot) {
+        Thread watcher = new Thread(() -> {
+            try {
+                int status = host.waitFor();
+                synchronized (Kernel.class) {
+                    if (generation != boot || process == null || !process.isAlive() || status == 0) return;
+                    Log.e(TAG, "GPU display host exited with status " + status);
+                    Gpu.chooseCpu(app, true);
+                    lostDisplayBoot = boot;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "gpu-exit");
+        watcher.setDaemon(true);
+        watcher.start();
+    }
+
+    static synchronized boolean restartOnCpu(Context app, int boot) {
+        if (!displayLost(boot)) return false;
+        Gpu.chooseCpu(app, true);
+        restart(app);
+        return true;
     }
 
     /** The boot this is: a watcher reports only while its own is still the latest. */

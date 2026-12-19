@@ -89,6 +89,7 @@ void wake_timers() {}
 void socket_waiting(int) {}
 void socket_ready(int) {}
 void socket_connecting(int) {}
+void socket_read_progress(int) {}
 void fd_replaced(int) {}
 }  // namespace kevent
 // bsd_net.cpp asks torch whether a socket fd is a writable /dev/idroid-torch descriptor, to

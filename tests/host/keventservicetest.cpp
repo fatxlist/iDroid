@@ -196,6 +196,28 @@ int kevent64(uint64_t kq, Event64* change, Event64* out, int64_t seconds) {
   return r.err ? -1 : static_cast<int>(r.v0);
 }
 
+void partial_read() {
+  int pair[2];
+  auto q = kevent::kqueue_create();
+  check(!q.err && !socketpair(AF_UNIX, SOCK_STREAM, 0, pair), "partial read setup");
+  Event64 edge{static_cast<uint64_t>(pair[0]), -1, 0x21, 0, 0, 0, {}}, out{};
+  kevent64(q.v0, &edge, nullptr, 0);
+  check(write(pair[1], "headerbody", 10) == 10 && kevent64(q.v0, nullptr, &out, 2) == 1, "initial edge");
+  check(kevent64(q.v0, nullptr, &out, 0) == 0, "no spin before reading");
+  char buf[6];
+  check(read(pair[0], buf, 6) == 6, "read header");
+  kevent::socket_read_progress(pair[0]);
+  check(kevent64(q.v0, nullptr, &out, 1) == 1 && out.filter == -1, "body without another packet");
+  check(read(pair[0], buf, 4) == 4, "read body");
+  kevent::socket_read_progress(pair[0]);
+  check(kevent64(q.v0, nullptr, &out, 0) == 0, "drained socket quiet");
+  kevent::fd_closed(pair[0]);
+  close(pair[0]);
+  close(pair[1]);
+  kevent::fd_closed(q.v0);
+  close(q.v0);
+}
+
 int g_sv[2];
 uint64_t g_observer;
 
@@ -302,6 +324,7 @@ int main() {
   handoff();
   workq();
   batch();
+  partial_read();
   rearmed();
   if (failures) return 1;
   puts("kevent: workloop ownership, workqueue rescan, batches and rearmed descriptors passed");

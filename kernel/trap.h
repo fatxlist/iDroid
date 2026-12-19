@@ -58,6 +58,7 @@ bool necp_has_route_watch();
 void necp_route_tick();
 void necp_duplicated(int from, int to, bool clofork = false, bool fileport = false);
 int necp_clofork(int fd, int flags = -1);
+void net_read_progress(int fd);
 void net_fd_closed(int fd);
 bool net_is_internal_fd(int fd);
 bool icmp_poll_err_is_readable(int fd);

@@ -10,6 +10,9 @@
     <string name="gpu_cpu_detail">This device is not supported. Drawn on the processor instead of the GPU, iOS stutters and its frame rate is low, and some screens and apps do not draw correctly.\n\nThat is expected, not a bug: problems of speed or drawing on this device will not be looked into.</string>
     <string name="gpu_cpu_confirm">Use anyway</string>
     <string name="gpu_cpu_wait">Use anyway (%1$d)</string>
-    <string name="settings_cpu_rendering">CPU rendering (not supported)</string>
-    <string name="settings_cpu_rendering_detail">iOS starts although this device\'s GPU cannot draw for it. Slow; problems of speed or drawing are expected.</string>
+    <string name="settings_cpu_rendering">CPU rendering</string>
+    <string name="settings_cpu_rendering_detail">Avoids GPU crashes on Pixel 10. Slower, with limited camera and Metal support. Turn off to try the GPU.</string>
+    <string name="gpu_display_lost">The graphics driver stopped</string>
+    <string name="gpu_restart_detail">The next boot will use CPU rendering. Restarting now will lose unsaved changes in iOS.</string>
+    <string name="gpu_restart">Restart on CPU</string>
 </resources>

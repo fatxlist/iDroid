@@ -1942,6 +1942,23 @@ void fd_gone(int fd) {
   set_sock_connecting(fd, false);
 }
 
+// A TLS reader can consume just a record header from a coalesced TCP
+// response. EPOLLET need not wake it for the body without another packet.
+// Only signal after progress, never on a peek, and leave WRITE and
+// EV_DISPATCH alone. Delivery rechecks readiness under the normal filter.
+void socket_read_progress(int fd) {
+  if (fd < kSockBits && !ever_tracked_fd(fd)) return;
+  int remaining = 0;
+  if (ioctl(fd, FIONREAD, &remaining) || remaining <= 0) return;
+  KevHold h;
+  for (int i = 0; i < g_knote_end; ++i) {
+    auto& k = g_knotes[i];
+    if (k.used && !k.dying && k.enabled && !k.active && k.edge_token &&
+        k.kev.ident == uint64_t(fd) && k.kev.filter == EVFILT_READ)
+      activate(i);
+  }
+}
+
 void socket_connecting(int fd) {
   mark_tracked_fd(fd);
   KevHold h;

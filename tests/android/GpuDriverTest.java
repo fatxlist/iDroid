@@ -77,6 +77,8 @@ public class GpuDriverTest {
     }
 
     public static void main(String[] args) throws Exception {
+        if (!Gpu.softwareDefault("frankel") || Gpu.softwareDefault("other"))
+            throw new AssertionError("PowerVR fallback scope");
         checkAttempts();
         ThermalRate pacing = new ThermalRate();
         int[] status = {2, 3, 2, 1, 4};

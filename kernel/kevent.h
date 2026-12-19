@@ -31,6 +31,7 @@ void socket_ready(int fd);
 void fd_duplicated(int from, int to);
 void fd_gone(int fd);
 void socket_connecting(int fd);
+void socket_read_progress(int fd);
 // Reserve a dup2/dup3 destination across watch teardown and host replacement.
 class FdReplacement {
  public:

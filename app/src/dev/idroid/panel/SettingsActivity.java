@@ -337,11 +337,10 @@ public final class SettingsActivity extends Activity {
         ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
                 R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
         ui.footer(rate, getString(R.string.display_next_boot));
-        if (Gpu.cpuChosen(this)) {
-            // Chosen in the guide, where the GPU could not draw for iOS: turned off from here.
+        {
             LinearLayout cpu = group(null);
             ui.switchRow(cpu, getString(R.string.settings_cpu_rendering),
-                    getString(R.string.settings_cpu_rendering_detail), true,
+                    getString(R.string.settings_cpu_rendering_detail), Gpu.cpuChosen(this),
                     (button, checked) -> Gpu.chooseCpu(this, checked));
             ui.footer(cpu, getString(R.string.display_next_boot));
         }

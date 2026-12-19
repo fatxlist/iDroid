@@ -158,6 +158,7 @@ struct SocketMeta {
   std::atomic<bool> hdrincl{false};
   // A Darwin AF_MULTIPATH socket, carried by a dual-stack TCP socket (open_socket).
   std::atomic<bool> multipath{false};
+  std::atomic<bool> https_reader{false};
   std::atomic<bool> check_https{false};
   // SO_SNDBUF, SO_RCVBUF as the guest set them (0: never set; socket_buffer).
   std::atomic<int32_t> buf_size[2]{};
@@ -167,6 +168,7 @@ struct SocketMeta {
 
 std::mutex g_meta_lock;
 std::vector<std::shared_ptr<SocketMeta>> g_fd_meta;
+std::atomic<bool> g_has_https_reader{false};
 std::atomic<bool> g_has_meta{false};
 
 std::shared_ptr<SocketMeta> socket_meta(int fd, bool create) {
@@ -2395,6 +2397,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     }
   }
   if (r < 0) return Sys::fail(d::err(errno));
+  if (r > 0 && !(flags & MSG_PEEK)) net_read_progress(fd);
   if (r >= 8 && icmp6_rx) {
     uint8_t hdr8[8] = {};
     size_t got = 0;
@@ -2651,8 +2654,12 @@ Sys connect_socket(int fd, Address& dst) {
   }
   static std::atomic<unsigned> samples{0};
   const bool trace = diagnostic || (webkit && samples.fetch_add(1, std::memory_order_relaxed) < 8);
-  if (trace) {
-    if (auto meta = socket_meta(fd, true)) meta->check_https = true;
+  if (diagnostic || webkit) {
+    if (auto meta = socket_meta(fd, true)) {
+      meta->check_https = trace;
+      meta->https_reader = true;
+      g_has_https_reader.store(true, std::memory_order_release);
+    }
   }
   if ((diagnostic || webkit) && route.vpn()) {
     // Don't hold a short final TLS record behind an outstanding segment.
@@ -4172,16 +4179,25 @@ ssize_t icmp_format_errqueue_packet(int fd, uint8_t ee_type, uint8_t ee_code, ui
 uint32_t net_guest_ifindex_to_host(uint32_t gif) { return guest_ifindex_to_host(gif); }
 uint32_t net_host_ifindex_to_guest(uint32_t hif) { return host_ifindex_to_guest(hif); }
 
+void net_read_progress(int fd) {
+  if (!g_has_https_reader.load(std::memory_order_acquire)) return;
+  if (auto m = socket_meta(fd, false); m && m->https_reader)
+    kevent::socket_read_progress(fd);
+}
+
 void net_fd_closed(int fd) {
   const bool diagnostic = !strcmp(g_exe_path, "/usr/libexec/idroid-installd");
   if (diagnostic || std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
     if (auto m = socket_meta(fd, false); m && m->check_https.exchange(false)) {
       tcp_info t{};
       socklen_t len = sizeof t;
+      int unread = -1;
+      ioctl(fd, FIONREAD, &unread);
       if (!getsockopt(fd, IPPROTO_TCP, TCP_INFO, &t, &len))
-        logf("%s: TCP state=%u data out=%u in=%u retransmits=%u mss=%u",
+        logf("%s: TCP state=%u data out=%u in=%u retransmits=%u mss=%u received=%llu unread=%d",
              diagnostic ? "network check" : "WebKit HTTPS",
-             t.tcpi_state, t.tcpi_data_segs_out, t.tcpi_data_segs_in, t.tcpi_total_retrans, t.tcpi_snd_mss);
+             t.tcpi_state, t.tcpi_data_segs_out, t.tcpi_data_segs_in, t.tcpi_total_retrans, t.tcpi_snd_mss,
+             static_cast<unsigned long long>(t.tcpi_bytes_received), unread);
     }
   }
   set_inert_ctl(fd, false);
@@ -4595,6 +4611,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
             r = receive();
             if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
           }
+          if (r > 0 && !(rflags & MSG_PEEK)) net_read_progress(fd);
           if (r >= 8 && a[2] >= 8 && icmp6_rx) {
             uint8_t hdr8[8];
             if (copy_in(hdr8, a[1], 8)) {
