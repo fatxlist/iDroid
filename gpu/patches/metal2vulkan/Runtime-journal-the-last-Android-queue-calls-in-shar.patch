@@ -9,15 +9,15 @@ Keep numeric submission diagnostics across fatal driver exits. No shader, pointe
 Upstream-Status: Pending device validation
 Signed-off-by: Codex <codex@openai.com>
 ---
- crates/metal2vulkan-runtime/src/submit.rs     | 80 ++++++++++++++++++-
+ crates/metal2vulkan-runtime/src/submit.rs     | 82 ++++++++++++++++++-
  .../src/tests/submit_infos.rs                 | 16 ++++
- 2 files changed, 95 insertions(+), 1 deletion(-)
+ 2 files changed, 97 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index 061733d4aca46e8fc714ea82f79232d1c0d44cf1..893d31447daa25d149253e8270e9a95895185c65 100644
+index 061733d4aca46e8fc714ea82f79232d1c0d44cf1..e808b4be0ba46d2d0e1a53224ecffd05b89a6bce 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -4184,6 +4184,75 @@ pub(crate) fn short_of_memory(result: vk::Result) -> bool {
+@@ -4184,6 +4184,77 @@ pub(crate) fn short_of_memory(result: vk::Result) -> bool {
      )
  }
  
@@ -30,34 +30,36 @@ index 061733d4aca46e8fc714ea82f79232d1c0d44cf1..893d31447daa25d149253e8270e9a958
 +    use std::os::fd::AsRawFd;
 +    use std::sync::OnceLock;
 +
++    type Page = [AtomicU64; 512];
++    const BYTES: usize = std::mem::size_of::<Page>();
 +    static NEXT: AtomicU64 = AtomicU64::new(1);
-+    static MAP: OnceLock<Option<&'static [AtomicU64]>> = OnceLock::new();
++    static MAP: OnceLock<Option<&'static Page>> = OnceLock::new();
 +
-+    pub(crate) fn map(path: &str) -> Option<&'static [AtomicU64]> {
++    pub(crate) fn map(path: &str) -> Option<&'static Page> {
 +        let file = std::fs::OpenOptions::new()
 +            .read(true)
 +            .write(true)
 +            .open(path)
 +            .ok()?;
-+        if file.metadata().ok()?.len() != 4096 {
++        if file.metadata().ok()?.len() != BYTES as u64 {
 +            return None;
 +        }
 +        // SAFETY: the panel rotates the file by rename, never truncating a live mapping.
 +        let ptr = unsafe {
 +            libc::mmap(
 +                std::ptr::null_mut(),
-+                4096,
++                BYTES,
 +                libc::PROT_READ | libc::PROT_WRITE,
 +                libc::MAP_SHARED,
 +                file.as_raw_fd(),
 +                0,
 +            )
 +        };
-+        if ptr == libc::MAP_FAILED {
++        if ptr == libc::MAP_FAILED || ptr.is_null() {
 +            return None;
 +        }
 +        // SAFETY: page-aligned, 512 initialized words, mapped until process exit.
-+        Some(unsafe { std::slice::from_raw_parts(ptr.cast::<AtomicU64>(), 512) })
++        Some(unsafe { &*ptr.cast::<Page>() })
 +    }
 +
 +    pub(crate) fn begin(
@@ -93,7 +95,7 @@ index 061733d4aca46e8fc714ea82f79232d1c0d44cf1..893d31447daa25d149253e8270e9a958
  /// Keep completion signals out of the rendering batch on Android. ALL_COMMANDS
  /// signals cover earlier batches in submission order (Vulkan synchronization
  /// chapter). Both batches are one call, so an OOM retry is still atomic.
-@@ -4287,8 +4356,17 @@ fn call(
+@@ -4287,8 +4358,17 @@ fn call(
          // part alone can take an unsignaled fence with no outstanding submission.
          false => {
              let _guard = lock(&core.submit_calls.driver_memory);
