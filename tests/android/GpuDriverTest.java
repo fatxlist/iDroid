@@ -76,7 +76,32 @@ public class GpuDriverTest {
         }
     }
 
+    private static void checkJournal() throws Exception {
+        File home = Files.createTempDirectory("gpu-trace").toFile();
+        File dir = new File(home, "gpu");
+        Files.createDirectory(dir.toPath());
+        File trace = new File(dir, "submit.trace");
+        try {
+            GpuJournal.prepare(home);
+            java.nio.ByteBuffer page = java.nio.ByteBuffer.allocate(4096).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            page.putLong(64).putLong(120).putLong(10).putLong(0).putLong(1).putLong(21).putLong((2L << 32) | 1).putLong(0);
+            page.position(63 * 64);
+            page.putLong(63).putLong(100).putLong(9).putLong(1).putLong(0).putLong(0).putLong(1).putLong(119);
+            Files.write(trace.toPath(), page.array());
+            GpuJournal.prepare(home);
+            String old = GpuJournal.read(home, true);
+            if (!old.contains("ns=19\n64 120 10 0 1 21 2 1 pending") || GpuJournal.read(home, false).contains("pending"))
+                throw new AssertionError(old);
+        } finally {
+            Files.deleteIfExists(trace.toPath());
+            Files.deleteIfExists(new File(dir, "submit.previous.trace").toPath());
+            Files.delete(dir.toPath());
+            Files.delete(home.toPath());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        checkJournal();
         if (!"manual_cpu_rendering".equals(Gpu.rendererKey("frankel")) || !"cpu_rendering".equals(Gpu.rendererKey("other")))
             throw new AssertionError("Do not inherit automatic CPU fallback");
         checkAttempts();

@@ -84,3 +84,5 @@ Runtime-use-timeline-completion-for-Android-queue-su.patch
 Pipeline-cache-vertex-push_end-in-StageEntries-for-r.patch
 Runtime-serialize-pooled-device-memory-frees-with-qu.patch
 Runtime-isolate-Android-command-buffers-at-Vulkan-su.patch
+Runtime-separate-completion-signals-and-guard-sync-t.patch
+Runtime-journal-the-last-Android-queue-calls-in-shar.patch

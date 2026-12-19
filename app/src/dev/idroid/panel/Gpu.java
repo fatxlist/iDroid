@@ -86,7 +86,13 @@ final class Gpu {
             if (!installBundle(c, BUNDLE, bundleDst)) return Collections.emptyList();
             invalidateStaleCache(c, dir, host, bundleDst);
             List<Attempt> order = attempts(home);
-            log.delete();
+            if (log.exists() && !log.renameTo(new File(home, "gpu-host.previous.log")))
+                Log.w(TAG, "Cannot rotate GPU host log");
+            try {
+                GpuJournal.prepare(home);
+            } catch (IOException e) {
+                Log.w(TAG, "Cannot prepare GPU trace", e);
+            }
             for (Attempt a : order) {
                 List<String> cmd = a.command(host);
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
