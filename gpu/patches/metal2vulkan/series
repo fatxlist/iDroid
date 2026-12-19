@@ -83,3 +83,4 @@ Runtime-bound-mobile-submission-bursts-to-eight-buff.patch
 Runtime-use-timeline-completion-for-Android-queue-su.patch
 Pipeline-cache-vertex-push_end-in-StageEntries-for-r.patch
 Runtime-serialize-pooled-device-memory-frees-with-qu.patch
+Runtime-isolate-Android-command-buffers-at-Vulkan-su.patch

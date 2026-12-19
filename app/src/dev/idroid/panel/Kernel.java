@@ -286,14 +286,13 @@ final class Kernel {
         return boot == generation && boot == lostDisplayBoot && process != null;
     }
 
-    static void watchGpu(Context app, Process host, int boot) {
+    static void watchGpu(Process host, int boot) {
         Thread watcher = new Thread(() -> {
             try {
                 int status = host.waitFor();
                 synchronized (Kernel.class) {
                     if (generation != boot || process == null || !process.isAlive() || status == 0) return;
                     Log.e(TAG, "GPU display host exited with status " + status);
-                    Gpu.chooseCpu(app, true);
                     lostDisplayBoot = boot;
                 }
             } catch (InterruptedException e) {
@@ -304,9 +303,8 @@ final class Kernel {
         watcher.start();
     }
 
-    static synchronized boolean restartOnCpu(Context app, int boot) {
+    static synchronized boolean restartAfterDisplayLoss(Context app, int boot) {
         if (!displayLost(boot)) return false;
-        Gpu.chooseCpu(app, true);
         restart(app);
         return true;
     }

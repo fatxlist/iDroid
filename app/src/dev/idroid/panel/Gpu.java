@@ -51,22 +51,19 @@ final class Gpu {
         Driver(String id, String label) { this.id = id; this.label = label; }
     }
 
-    // PowerVR on Pixel 10 can fault inside RGXKickTA after a successful probe.
-    static boolean softwareDefault(String device) {
-        return "frankel".equalsIgnoreCase(device);
-    }
-
-    private static String rendererKey() {
-        return softwareDefault(Build.DEVICE) ? "frankel_cpu_rendering" : "cpu_rendering";
+    // The previous frankel preference could be set by the crash watcher.
+    // Only an explicit user choice should disable hardware acceleration.
+    static String rendererKey(String device) {
+        return "frankel".equalsIgnoreCase(device) ? "manual_cpu_rendering" : "cpu_rendering";
     }
 
     static boolean cpuChosen(Context c) {
         return c.getSharedPreferences("panel", Context.MODE_PRIVATE)
-                .getBoolean(rendererKey(), softwareDefault(Build.DEVICE));
+                .getBoolean(rendererKey(Build.DEVICE), false);
     }
 
     static void chooseCpu(Context c, boolean on) {
-        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(rendererKey(), on).apply();
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(rendererKey(Build.DEVICE), on).apply();
     }
 
     static boolean cpuAllowed(Context c, File home) {
@@ -109,7 +106,7 @@ final class Gpu {
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, SOCKET)) {
                     if (a.probe == Probe.YES)
-                        Kernel.watchGpu(c.getApplicationContext(), p, Kernel.generation());
+                        Kernel.watchGpu(p, Kernel.generation());
                     Log.i(TAG, "the GPU's host is up (" + a.name() + ", " + a.probe + ")");
                     try {
                         File root = new File(home, "root");

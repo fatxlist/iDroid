@@ -899,7 +899,7 @@ public final class MainActivity extends Activity {
                 .setMessage(R.string.gpu_restart_detail)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.gpu_restart, (dialog, which) -> new Thread(() -> {
-                    if (Kernel.restartOnCpu(app, boot)) runOnUiThread(() -> {
+                    if (Kernel.restartAfterDisplayLoss(app, boot)) runOnUiThread(() -> {
                         if (!isFinishing() && !isDestroyed()) recreate();
                     });
                 }, "restart-display").start()).show();

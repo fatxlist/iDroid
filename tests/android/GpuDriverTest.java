@@ -77,8 +77,8 @@ public class GpuDriverTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (!Gpu.softwareDefault("frankel") || Gpu.softwareDefault("other"))
-            throw new AssertionError("PowerVR fallback scope");
+        if (!"manual_cpu_rendering".equals(Gpu.rendererKey("frankel")) || !"cpu_rendering".equals(Gpu.rendererKey("other")))
+            throw new AssertionError("Do not inherit automatic CPU fallback");
         checkAttempts();
         ThermalRate pacing = new ThermalRate();
         int[] status = {2, 3, 2, 1, 4};

@@ -163,12 +163,21 @@ class FrameHint {
     const bool rescan = threads_at_ < 0 || now - threads_at_ >= kThreadRefreshNs;
     if (rescan) update_threads(now);
     if (unsupported_) return;
+    const bool new_guest = !guest_session_;
     if (rescan || guests_changed_) update_guests();
     if (!session_ && !guest_session_) return;
     const int64_t effective_target = (period_ns * 3) / 4;
-    if (session_ && effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
+    // Avoid relaxing ADPF in the middle of a refresh-rate drop and a slow
+    // frame. Bound the boost so a sustained overload cannot pin it forever.
+    const bool spike = actual_ns > period_ns && last_report_at_ >= 0 && now - last_report_at_ <= kIdleGapNs;
+    if (!spike || effective_target <= target_ns_) hold_since_ = -1;
+    else if (hold_since_ < 0) hold_since_ = now;
+    const bool hold_target = hold_since_ >= 0 && now - hold_since_ < kIdleGapNs;
+    if (session_ && !hold_target && effective_target != target_ns_ &&
+        seams_.update_target(session_, effective_target) == 0)
       target_ns_ = effective_target;
-    if (guest_session_ && effective_target != guest_target_ns_ &&
+    if (guest_session_ && (new_guest || !hold_target || effective_target < guest_target_ns_) &&
+        effective_target != guest_target_ns_ &&
         seams_.update_target(guest_session_, effective_target) == 0)
       guest_target_ns_ = effective_target;
     int64_t reported_ns = actual_ns;
@@ -185,7 +194,7 @@ class FrameHint {
   }
 
   // A thread of iOS's that carries the frame (kFrameThread): it joins the guest's session at the
-  // next frame reported. The latest kMaxSessionThreads named are kept.
+  // next frame reported. Keep up to kMaxSessionThreads, including the shell and compositor.
   void add_guest(int32_t tid) {
     char comm[64] = {};
     std::lock_guard<std::mutex> hold(lock_);
@@ -196,7 +205,17 @@ class FrameHint {
       break;
     }
     guests_.push_back({tid, comm});
-    if (guests_.size() > kMaxSessionThreads) guests_.erase(guests_.begin());
+    if (guests_.size() > kMaxSessionThreads) {
+      // Preserve one live thread each for the compositor and Home while apps churn.
+      int32_t shell = -1, compositor = -1;
+      for (auto it = guests_.rbegin(); it != guests_.rend(); ++it) {
+        if (shell < 0 && (it->comm == "SpringBoard" || it->comm == "SpringBoard\n")) shell = it->tid;
+        if (compositor < 0 && (it->comm == "backboardd" || it->comm == "backboardd\n")) compositor = it->tid;
+      }
+      guests_.erase(std::find_if(guests_.begin(), guests_.end(), [&](const Guest& thread) {
+        return thread.tid != shell && thread.tid != compositor;
+      }));
+    }
     guests_changed_ = true;
   }
 
@@ -611,6 +630,7 @@ class FrameHint {
   int32_t reporter_ = 0;
   int64_t threads_at_ = -1;     // when they were last read
   int64_t last_report_at_ = -1;
+  int64_t hold_since_ = -1;
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
   std::vector<int64_t> times_;

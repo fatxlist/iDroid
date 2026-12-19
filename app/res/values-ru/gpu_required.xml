@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="settings_cpu_rendering">Отрисовка на CPU</string>
-    <string name="settings_cpu_rendering_detail">Обходит сбой GPU на Pixel 10. Работает медленнее, поддержка камеры и Metal ограничена. Выключите, чтобы попробовать GPU.</string>
+    <string name="settings_cpu_rendering_detail">Работает медленнее, поддержка камеры и Metal ограничена. Оставьте выключенным для работы на GPU.</string>
     <string name="gpu_display_lost">Графический драйвер остановился</string>
-    <string name="gpu_restart_detail">При следующем запуске отрисовкой займётся CPU. Если перезапустить iOS сейчас, несохранённые изменения пропадут.</string>
-    <string name="gpu_restart">Перезапустить на CPU</string>
+    <string name="gpu_restart_detail">При перезапуске iOS несохранённые изменения пропадут. Настройки графики останутся прежними.</string>
+    <string name="gpu_restart">Перезапустить iOS</string>
 </resources>

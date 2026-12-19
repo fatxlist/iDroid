@@ -687,7 +687,34 @@ void test_no_hal_no_guest_session() {
         "without a HAL, no session of iOS's threads is asked for");
 }
 
+void test_shell_and_refresh() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  for (int tid = 500; tid < 550; ++tid) {
+    fake.guests[tid] = tid == 500 ? "SpringBoard" : tid == 501 ? "backboardd" : "app";
+    hint.add_guest(tid);
+  }
+  hint.report(4000000, 8000000);
+  const auto& ids = fake.made.back();
+  check(ids.size() == 32 && ids[0] == 500 && ids[1] == 501 && ids[2] == 520 && ids.back() == 549,
+        "shell and compositor keep one slot each beside the latest 30 apps");
+  hint.report(40000000, 16000000);
+  check(fake.targets.size() == 2, "slow frame holds both ADPF targets on refresh drop");
+  hint.report(9000000, 16000000);
+  check(fake.targets.size() == 4 && fake.targets.back() == 12000000, "recovery relaxes both targets");
+  hint.report(40000000, 8000000);
+  hint.report(40000000, 16000000);
+  fake.now += 150000000;
+  hint.report(40000000, 16000000);
+  fake.now += 150000000;
+  hint.report(40000000, 16000000);
+  check(fake.targets.size() == 8 && fake.targets.back() == 12000000, "sustained spike boost expires");
+}
+
 int main() {
+  test_shell_and_refresh();
   test_frame_policy();
   test_timeout_samples();
   test_thread_cap();
